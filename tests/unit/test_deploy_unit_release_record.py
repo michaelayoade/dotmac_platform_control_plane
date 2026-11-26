@@ -313,11 +313,6 @@ def test_source_returns_evidence_that_controls_own_verification_accepts(
 
 
 _SPEC = b'product = "erp_v2"\n'
-_HAS_SPEC_KIND = any(k.value == "product_spec" for k in AttestationKind)
-needs_spec_kind = pytest.mark.skipif(
-    not _HAS_SPEC_KIND,
-    reason="PRODUCT_SPEC is not in the PROVISIONAL catalogue pin yet (#1145)",
-)
 
 
 def _primary(**overrides: object) -> DeployUnitEvidenceCommand:
@@ -363,7 +358,6 @@ def test_the_product_toml_and_digest_come_together_and_must_match(
                 record_deploy_unit_evidence(db, _primary(**bad), held=held)
 
 
-@needs_spec_kind
 def test_a_primary_records_both_documents_in_one_transaction_and_resolves(
     engine: Engine, tmp_path: Path
 ) -> None:
@@ -387,7 +381,6 @@ def test_a_primary_records_both_documents_in_one_transaction_and_resolves(
         assert verify_held_documents(db, held) == ()
 
 
-@needs_spec_kind
 def test_a_primary_resolves_only_from_the_artifact_of_its_own_product(
     engine: Engine, tmp_path: Path
 ) -> None:
@@ -404,7 +397,6 @@ def test_a_primary_resolves_only_from_the_artifact_of_its_own_product(
             )
 
 
-@needs_spec_kind
 def test_a_primary_with_no_product_spec_attestation_is_refused(
     engine: Engine, tmp_path: Path
 ) -> None:
@@ -442,7 +434,6 @@ def test_a_primary_with_no_product_spec_attestation_is_refused(
             )
 
 
-@needs_spec_kind
 def test_two_product_spec_attestations_for_one_path_are_ambiguous(
     engine: Engine, tmp_path: Path
 ) -> None:
