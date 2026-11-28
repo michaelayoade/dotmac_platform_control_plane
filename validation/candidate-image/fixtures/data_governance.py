@@ -1136,10 +1136,10 @@ DELETION_SITES: Final[tuple[DeletionSite, ...]] = (
         reachability=Reachability.OPERATOR_COMMAND,
         premise="called only by `vendor_cp.deployment.lane3_e10.ControlRegistry` "
         "from the `revoke` operator command (step 15, owner DSN, Michael's "
-        "session). Control a17 inserts the append-only closure row FIRST and then "
+        "session). Control a18 inserts the append-only closure row FIRST and then "
         "deletes only the pointer that still names that fingerprint; the target is "
         "a rebuildable gauge. Held by static and runtime premises in "
-        "`test_no_automated_hard_deletion.py` and by the exact a17 pin: a repin "
+        "`test_no_automated_hard_deletion.py` and by the exact a18 pin: a repin "
         "must re-review that order and that condition",
     ),
     DeletionSite(
