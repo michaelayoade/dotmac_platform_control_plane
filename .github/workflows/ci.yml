@@ -40,7 +40,7 @@ jobs:
           assert old_count == 130, "old mocked coverage changed"
           sys.path.insert(0, sys.argv[3])
           added = unittest.TestSuite()
-          for name in ("test_reader_lifecycle", "test_reader_revocation_sql", "test_operator_acquisition", "test_operator_bootstrap", "test_candidate_resolver"):
+          for name in ("test_reader_lifecycle", "test_reader_revocation_sql", "test_operator_acquisition", "test_operator_bootstrap", "test_candidate_resolver", "test_official_candidate_resolver"):
               added.addTests(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(name)))
           sys.path.insert(0, str(pathlib.Path(sys.argv[3]).parent / "candidate-image"))
           added.addTests(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module("test_candidate_install")))
