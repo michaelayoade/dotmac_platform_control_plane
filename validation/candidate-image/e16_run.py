@@ -80,7 +80,8 @@ def verify_tree(root, expected, *, symlinks=False, ignored=()):
             require(symlinks, "symlink in supplemental inputs")
             actual[name] = {"symlink": os.readlink(path)}
         elif path.is_dir():
-            require(any(item.startswith(name + "/") for item in expected), "extra input directory")
+            if not symlinks:
+                require(any(item.startswith(name + "/") for item in expected), "extra input directory")
         else:
             require(stat.S_ISREG(path.stat().st_mode), "nonregular input")
             if not symlinks:
