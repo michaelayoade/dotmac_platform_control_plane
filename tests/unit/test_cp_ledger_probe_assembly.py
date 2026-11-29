@@ -24,7 +24,8 @@ from vendor_cp.deploy_agent import runtime
 from vendor_cp.deployment import cp_transition_host as module
 
 KERNEL_ENVELOPE_KEYS = {"code", "message", "details", "request_id"}
-READY_HOST = module.CpTransitionHostConfig.ready_host
+# The only Host CpTransitionHostConfig admits (ready_host is enforced equal).
+READY_HOST = "platform.dotmac.io"
 
 
 @pytest.fixture
