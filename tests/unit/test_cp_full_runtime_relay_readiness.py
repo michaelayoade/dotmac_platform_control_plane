@@ -173,8 +173,9 @@ def runtime(tmp_path, monkeypatch):
     state.heartbeat_at = state.now
 
     class Response:
-        def __init__(self, url, status, body):
+        def __init__(self, url, status, body, headers=None):
             self.url, self.status, self.body = url, status, body
+            self.headers = headers or {}
 
         def __enter__(self):
             return self
@@ -189,8 +190,19 @@ def runtime(tmp_path, monkeypatch):
         url = request.full_url
         state.calls.append(url)
         if url == host._ledger_probe_url():
-            detail = "Not Found" if state.ledger_bad else "desired_state_absent"
-            return Response(url, 404, {"detail": detail})
+            # The kernel 0.1.0a100 envelope: empty ledger vs generic 404.
+            message = "Not Found" if state.ledger_bad else "desired_state_absent"
+            return Response(
+                url,
+                404,
+                {
+                    "code": "not_found",
+                    "message": message,
+                    "details": None,
+                    "request_id": "req-ledger-probe",
+                },
+                {"x-request-id": "req-ledger-probe"},
+            )
         assert url == f"http://127.0.0.1:{config.app_port}/health/ready"
         env = dict(value.split("=", 1) for value in state.app["Config"]["Env"])
         settings = state.settings

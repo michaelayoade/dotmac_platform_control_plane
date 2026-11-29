@@ -242,6 +242,34 @@ def classify_reconnect_denial(
     return None
 
 
+_LEDGER_ABSENT_KEYS = frozenset({"code", "message", "details", "request_id"})
+
+
+def _ledger_absent_admitted(
+    status: int, value: object, headers: Mapping[str, str] | None
+) -> bool:
+    """Admit exactly the kernel 0.1.0a100 empty-ledger 404 envelope.
+
+    The envelope is {code: not_found, message: desired_state_absent, details:
+    null, request_id} and request_id (a 1..128 character string) must equal the
+    response's x-request-id header, proving the body passed the kernel
+    middleware. Every other shape is refused, including the FastAPI default
+    {"detail": ...} body and the generic kernel 404 "Not Found".
+    """
+    if status != 404 or type(value) is not dict or headers is None:
+        return False
+    request_id = value.get("request_id")
+    return (
+        set(value) == _LEDGER_ABSENT_KEYS
+        and value["code"] == "not_found"
+        and value["message"] == "desired_state_absent"
+        and value["details"] is None
+        and type(request_id) is str
+        and 0 < len(request_id) <= 128
+        and headers.get("x-request-id") == request_id
+    )
+
+
 class _NoProbeRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(
         self,
@@ -1607,7 +1635,8 @@ class ExistingCpTransitionHost:
         )
         require(
             not connection.execute(
-                text("SELECT rolname FROM pg_roles WHERE left(rolname,8)='vcp_d16_'")
+                text("SELECT rolname FROM pg_roles WHERE "
+                        "left(rolname,8)='vcp_d16_'")
             ).all(),
             "post_acl_candidate_roles_present",
         )
@@ -1954,7 +1983,7 @@ class ExistingCpTransitionHost:
                 value = read_json(body)
                 if response.status == 404:
                     require(
-                        value == {"detail": "desired_state_absent"},
+                        _ledger_absent_admitted(404, value, response.headers),
                         "ledger_runtime_not_ready",
                     )
                 else:
@@ -3395,7 +3424,10 @@ class ExistingCpTransitionHost:
         if app_environment.get("VENDOR_DEPLOYMENT_PROFILE") == "production-keyless-v1":
             # The existing signed-fetch route is public/read-only. A disabled
             # runtime returns 503; an empty, available ledger returns the exact
-            # owner-specific 404. A generic router 404 is never admitted.
+            # kernel 0.1.0a100 error envelope {code: not_found, message:
+            # desired_state_absent, details: null, request_id} whose request_id
+            # equals the x-request-id header. A generic kernel or router 404,
+            # and the FastAPI {"detail": ...} body, are never admitted.
             self.runtime_phase = RuntimeReadinessPhase.LEDGER_VERIFY
             self._http(
                 self._ledger_probe_url(),

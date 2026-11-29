@@ -610,17 +610,80 @@ def test_evidence_is_bound_to_original_nonce(host, monkeypatch):
         host._evidence(request, "other", "maintenance", {})
 
 
-@pytest.mark.parametrize(
-    ("status", "body", "accepted"),
-    [
-        (404, {"detail": "desired_state_absent"}, True),
-        (404, {"detail": "Not Found"}, False),
-        (503, {"detail": "feature_disabled"}, False),
-        (200, {"ready": True}, False),
-    ],
-)
+RID = "req-0123456789abcdef"
+
+
+def _kernel_404(**changes):
+    body = {
+        "code": "not_found",
+        "message": "desired_state_absent",
+        "details": None,
+        "request_id": RID,
+    }
+    body.update(changes)
+    return body
+
+
+def _without(key):
+    body = _kernel_404()
+    del body[key]
+    return body
+
+
+_RID_HEADER = {"x-request-id": RID}
+
+LEDGER_ROWS = [
+    # (status, body, headers, accepted)
+    (404, _kernel_404(), _RID_HEADER, True),
+    (404, _kernel_404(request_id="r" * 128), {"x-request-id": "r" * 128}, True),
+    (404, _kernel_404(request_id="r"), {"x-request-id": "r"}, True),
+    # the old FastAPI default body is refused
+    (404, {"detail": "desired_state_absent"}, _RID_HEADER, False),
+    (404, {"detail": "Not Found"}, _RID_HEADER, False),
+    # generic kernel 404
+    (404, _kernel_404(message="Not Found"), _RID_HEADER, False),
+    (404, _kernel_404(message="Desired_state_absent"), _RID_HEADER, False),
+    (404, _kernel_404(message="desired_state_absent "), _RID_HEADER, False),
+    (404, _kernel_404(message=" desired_state_absent"), _RID_HEADER, False),
+    (404, _kernel_404(code="Not_Found"), _RID_HEADER, False),
+    (404, _kernel_404(code="http_error"), _RID_HEADER, False),
+    (404, _kernel_404(details={}), _RID_HEADER, False),
+    (404, _kernel_404(details="x"), _RID_HEADER, False),
+    (404, _kernel_404(request_id=None), _RID_HEADER, False),
+    (404, _without("request_id"), _RID_HEADER, False),
+    (404, _without("details"), _RID_HEADER, False),
+    (404, _without("code"), _RID_HEADER, False),
+    (404, _without("message"), _RID_HEADER, False),
+    (404, _kernel_404(request_id=""), {"x-request-id": ""}, False),
+    (404, _kernel_404(request_id="r" * 129), {"x-request-id": "r" * 129}, False),
+    (404, _kernel_404(request_id=7), {"x-request-id": "7"}, False),
+    (404, _kernel_404(extra="x"), _RID_HEADER, False),
+    # header/body mismatch or missing header
+    (404, _kernel_404(), {"x-request-id": "other"}, False),
+    (404, _kernel_404(), {}, False),
+    # unexpected statuses
+    (503, {"detail": "feature_disabled"}, _RID_HEADER, False),
+    (
+        503,
+        _kernel_404(code="feature_disabled", message="feature_disabled"),
+        _RID_HEADER,
+        False,
+    ),
+    (
+        503,
+        _kernel_404(code="ledger_unavailable", message="ledger_unavailable"),
+        _RID_HEADER,
+        False,
+    ),
+    (409, _kernel_404(code="conflict", message="conflict"), _RID_HEADER, False),
+    (200, {"ready": True}, _RID_HEADER, False),
+    (200, {"detail": "desired_state_absent"}, _RID_HEADER, False),
+]
+
+
+@pytest.mark.parametrize(("status", "body", "headers", "accepted"), LEDGER_ROWS)
 def test_ledger_probe_requires_actual_signed_fetch_owner(
-    host, monkeypatch, status, body, accepted
+    host, monkeypatch, status, body, headers, accepted
 ):
     url = host._ledger_probe_url()
 
@@ -628,6 +691,7 @@ def test_ledger_probe_requires_actual_signed_fetch_owner(
         def __init__(self):
             self.status = status
             self.url = url
+            self.headers = headers
 
         def __enter__(self):
             return self
@@ -648,6 +712,46 @@ def test_ledger_probe_requires_actual_signed_fetch_owner(
     else:
         with pytest.raises(ContractError):
             host._http(url, expected=(200, 404), ledger=True)
+
+
+@pytest.mark.parametrize(("status", "body", "headers", "accepted"), LEDGER_ROWS)
+def test_ledger_absent_predicate_matches_the_table(status, body, headers, accepted):
+    admitted = module._ledger_absent_admitted(status, body, headers)
+    assert admitted is (accepted and status == 404)
+
+
+def test_ledger_absent_predicate_refuses_non_objects_and_missing_headers():
+    assert module._ledger_absent_admitted(404, ["x"], _RID_HEADER) is False
+    assert module._ledger_absent_admitted(404, None, _RID_HEADER) is False
+    assert module._ledger_absent_admitted(404, _kernel_404(), None) is False
+
+
+def test_ledger_probe_refuses_html_404(host, monkeypatch):
+    url = host._ledger_probe_url()
+
+    class Response:
+        status = 404
+        headers = _RID_HEADER
+
+        def __init__(self):
+            self.url = url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, limit):
+            return b"<html><body>Not Found</body></html>"
+
+    monkeypatch.setattr(
+        module.urllib.request,
+        "build_opener",
+        lambda *a: SimpleNamespace(open=lambda *a, **k: Response()),
+    )
+    with pytest.raises(ContractError):
+        host._http(url, expected=(200, 404), ledger=True)
 
 
 def test_keyless_full_runtime_refuses_disabled_agent(host, monkeypatch, tmp_path):
