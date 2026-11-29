@@ -486,6 +486,24 @@ disagree, fix the drift.
     host action, installation/configuration, authorization dispatch or native
     execution, and renews no expired proof or consumed authorization.
 
+    **Adjudicated successor source amendment (2026-11-28):** Michael approved
+    exactly one recursion level (W1) for R': the contained failed adjudicated
+    attempt of 2026-11-28 may be consumed once by one separately typed successor
+    request, context, claim and receipt. This reverses the earlier rule for that
+    single attempt only. R' failures are NOT predecessors. No failed or
+    incomplete R' attempt (its context, request, claim or receipts) is accepted
+    as a recovery predecessor by any strict, adjudicated or successor verifier,
+    so recursion is closed. A complete R' receipt is history only as the
+    previous-receipt anchor of the next ordinary transition. The successor
+    shares the existing attempt-key domain; its claim is created exclusively in
+    the store derived from the signed operator revision and never in an earlier
+    generation's store. The ACL-open interval stays an unattributed policy
+    decision: every `unavailable_assurance` field is false, including
+    external-effects exclusion. The present measurement, heartbeat row set and
+    fence are re-read live before and after writer stop and must equal the pins
+    in the signed request. This source-only amendment grants no merge, release,
+    host action, installation, authorization dispatch or native execution.
+
     **`3` and `4` are different numbers and stay different**, including through
     `docker compose run`, which propagates the container's status unchanged. An
     owner refused and there is no evidence look identical from outside and mean

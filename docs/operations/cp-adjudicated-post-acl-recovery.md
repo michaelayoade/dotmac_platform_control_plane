@@ -52,7 +52,8 @@ against the protected installation pin. The new context wraps the original
 Installation continuation selectors are mutually exclusive. Receipt dispatch
 uses exact schemas and context types; strict and adjudicated receipts cannot
 substitute for each other. Adjudicated failures are not new predecessors for
-recursive recovery.
+recursive recovery, except the single contained 2026-11-28 attempt consumed by the
+separately typed successor in `cp-adjudicated-successor-recovery.md`.
 
 ## One exact difference and one claim domain
 

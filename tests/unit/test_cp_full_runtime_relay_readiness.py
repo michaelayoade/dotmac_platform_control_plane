@@ -72,7 +72,14 @@ def runtime(tmp_path, monkeypatch):
         config, store=ArtifactStore(tmp_path), recovery={}
     )
     host._acl_restored = True
-    request = cast(TransitionRequest, {"database": "cp", "target": {"heads": []}})
+    request = cast(
+        TransitionRequest,
+        {
+            "schema": "dotmac.cp_transition_request/1",
+            "database": "cp",
+            "target": {"heads": []},
+        },
+    )
     host._request = request
     host._nonce = "a" * 64
     monkeypatch.setattr(host, "_run", lambda *args, **kwargs: "")
@@ -173,8 +180,9 @@ def runtime(tmp_path, monkeypatch):
     state.heartbeat_at = state.now
 
     class Response:
-        def __init__(self, url, status, body):
+        def __init__(self, url, status, body, headers=None):
             self.url, self.status, self.body = url, status, body
+            self.headers = headers or {}
 
         def __enter__(self):
             return self
@@ -189,8 +197,19 @@ def runtime(tmp_path, monkeypatch):
         url = request.full_url
         state.calls.append(url)
         if url == host._ledger_probe_url():
-            detail = "Not Found" if state.ledger_bad else "desired_state_absent"
-            return Response(url, 404, {"detail": detail})
+            # The kernel 0.1.0a100 envelope: empty ledger vs generic 404.
+            message = "Not Found" if state.ledger_bad else "desired_state_absent"
+            return Response(
+                url,
+                404,
+                {
+                    "code": "not_found",
+                    "message": message,
+                    "details": None,
+                    "request_id": "req-ledger-probe",
+                },
+                {"x-request-id": "req-ledger-probe"},
+            )
         assert url == f"http://127.0.0.1:{config.app_port}/health/ready"
         env = dict(value.split("=", 1) for value in state.app["Config"]["Env"])
         settings = state.settings
