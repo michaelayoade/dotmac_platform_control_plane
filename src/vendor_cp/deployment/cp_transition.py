@@ -343,9 +343,20 @@ PLAN_FIELDS = (
 COMMITTED_PLAN_FIELDS = (*PLAN_FIELDS, "operator_revision", "basis")
 FAILED_CANDIDATE_PLAN_FIELDS = COMMITTED_PLAN_FIELDS
 ADJUDICATED_POST_ACL_PLAN_FIELDS = (*COMMITTED_PLAN_FIELDS, "adjudication")
+ADJUDICATED_SUCCESSOR_PLAN_FIELDS = ADJUDICATED_POST_ACL_PLAN_FIELDS
 
 
 def transition_plan_digest(request: TransitionRequest) -> str:
+    if (
+        cast(dict[str, object], request).get("schema")
+        == "dotmac.cp_adjudicated_successor_request/1"
+    ):
+        payload = {
+            key: cast(dict[str, object], request)[key]
+            for key in ADJUDICATED_SUCCESSOR_PLAN_FIELDS
+        }
+        payload["schema"] = "dotmac.cp_adjudicated_successor_plan/1"
+        return digest(payload)
     adjudicated = request.get("schema") == "dotmac.cp_adjudicated_post_acl_request/1"
     committed = request.get("schema") == "dotmac.cp_committed_migration_request/1"
     failed = request.get("schema") in {
@@ -2083,7 +2094,8 @@ class HistoricalCommittedAuthorization:
         self,
         request: CpCommittedMigrationRequestV1
         | CpFailedCandidateRequestV1
-        | CpFailedCandidateRequestV2,
+        | CpFailedCandidateRequestV2
+        | CpAdjudicatedPostAclRequestV1,
     ) -> None:
         require(
             request["operator_revision"] == self.policy.workflow_revision,
@@ -4991,3 +5003,544 @@ def execute_adjudicated_post_acl_recovery(
                     f"Fail-closed compensation failed: {type(compensation).__name__}"
                 )
             raise
+
+
+# ---------------------------------------------------------------------------
+# R' adjudicated successor generation (core types and verifiers only).
+#
+# One new closed generation that consumes the contained failed adjudicated
+# attempt. It reuses R's verifiers unchanged and never re-derives history.
+# Failures of this generation are NOT predecessors of anything.
+# ---------------------------------------------------------------------------
+
+ADJUDICATED_SUCCESSOR_PRE_ACL_EVIDENCE = (
+    ADJUDICATED_POST_ACL_PRE_ACL_EVIDENCE - {"adjudicated-post-acl-rebound"}
+) | {"adjudicated-successor-rebound"}
+
+
+class AclOpenIntervalV1(TypedDict):
+    acl_restored_digest: Digest
+    failure_digest: Digest
+    failed_result_digest: Digest
+
+
+class AclOpenIntervalEvidenceV1(TypedDict):
+    m0_report_digest: Digest
+
+
+class AclOpenIntervalAssuranceV1(TypedDict):
+    actor_attribution_proven: Literal[False]
+    external_effects_excluded: Literal[False]
+    intermediate_writes_excluded: Literal[False]
+    business_row_equality_proven: Literal[False]
+    harmlessness_proven: Literal[False]
+
+
+class AclOpenIntervalAdjudicationV1(TypedDict):
+    """Variant N: exactly one reviewed counter cell moved, nothing attributed."""
+
+    schema: Literal["dotmac.cp_acl_open_interval_adjudication/1"]
+    acknowledgement: Literal["ACL_OPEN_INTERVAL_NOT_ATTRIBUTED"]
+    historical_measurement_digest: Digest
+    present_measurement_digest: Digest
+    permitted_difference: HeartbeatCounterDifferenceV1
+    current_heartbeat: AdjudicatedHeartbeatV1
+    interval: AclOpenIntervalV1
+    evidence: AclOpenIntervalEvidenceV1
+    unavailable_assurance: AclOpenIntervalAssuranceV1
+
+
+class AdjudicatedSuccessorBasisV1(TypedDict):
+    context_digest: Digest
+    predecessor_context_digest: Digest
+    predecessor_basis: AdjudicatedPostAclBasisV1
+    failed_request_digest: Digest
+    failed_host_nonce: Nonce
+    failed_reservation_digest: Digest
+    failed_authorization_digest: Digest
+    failure_digest: Digest
+    acl_restored_digest: Digest
+    quiescence_digest: Digest
+    pre_routing_receipt_digest: Digest
+    predecessor_frontier_claim_digest: Digest
+    original_fence_digest: Digest
+    current_fence_digest: Digest
+    current_fence_id: Nonce
+    frontier_measurement_digest: Digest
+    adjudication_digest: Digest
+    present_measurement_digest: Digest
+    current_heartbeat_rowset_digest: Digest
+
+
+class CpAdjudicatedSuccessorRequestV1(TypedDict):
+    schema: Literal["dotmac.cp_adjudicated_successor_request/1"]
+    product: Literal["dotmac_vendor_control_plane"]
+    environment: Literal["production"]
+    host: Identifier
+    database: Identifier
+    cluster_system_identifier: str
+    database_oid: int
+    source: TransitionSideV1
+    target: TransitionSideV1
+    previous_receipt_digest: Digest | None
+    operator_revision: Revision
+    basis: AdjudicatedSuccessorBasisV1
+    adjudication: AclOpenIntervalAdjudicationV1
+    plan_digest: Digest
+    authorization_run_id: int
+    authorization_run_attempt: int
+    trusted_actor: Identifier
+    expires_at: str
+
+
+def validate_acl_open_interval_adjudication(
+    adjudication: AclOpenIntervalAdjudicationV1,
+    *,
+    historical_measurement: CandidateMeasurementV1,
+    present_measurement: CandidateMeasurementV1,
+    acl_restored_digest: str,
+    failure_digest: str,
+) -> None:
+    """Thin Variant N wrapper: R's comparator decides the measurement difference.
+
+    This checks only the new document's own closed fields and interval binding,
+    then hands the measurements to `validate_heartbeat_drift_adjudication`
+    unchanged. The view passed to R carries R's own closed shape; the supporting
+    evidence slots all name the single M0 report, and every one of R's
+    unavailable assurances is false.
+    """
+    _shape(adjudication, AclOpenIntervalAdjudicationV1)
+    interval = adjudication["interval"]
+    require(
+        interval["acl_restored_digest"] == acl_restored_digest
+        and interval["failure_digest"] == failure_digest,
+        "adjudication_interval_mismatch",
+    )
+    report = adjudication["evidence"]["m0_report_digest"]
+    view: HeartbeatDriftAdjudicationV1 = {
+        "schema": "dotmac.cp_heartbeat_drift_adjudication/1",
+        "acknowledgement": "HISTORICAL_INTERVAL_NOT_ATTRIBUTED",
+        "historical_measurement_digest": adjudication["historical_measurement_digest"],
+        "present_measurement_digest": adjudication["present_measurement_digest"],
+        "permitted_difference": adjudication["permitted_difference"],
+        "current_heartbeat": adjudication["current_heartbeat"],
+        "evidence": {
+            "qualification_assessment_digest": report,
+            "comparison_digest": report,
+            "decoder_result_digest": report,
+        },
+        "unavailable_assurance": {
+            "actor_attribution_proven": False,
+            "backup_to_retained_baseline_linkage": False,
+            "business_row_equality_proven": False,
+            "harmlessness_proven": False,
+            "intermediate_writes_excluded": False,
+            "null_claim_proves_idle_interval": False,
+        },
+    }
+    validate_heartbeat_drift_adjudication(
+        view,
+        historical_measurement=historical_measurement,
+        present_measurement=present_measurement,
+    )
+
+
+def _adjudicated_successor_store_path(request: CpAdjudicatedPostAclRequestV1) -> Path:
+    """The failed attempt's store, derived from its signed operator revision."""
+    _shape(request, CpAdjudicatedPostAclRequestV1)
+    return (
+        POST_ACL_INSTALLATION_ROOT / request["operator_revision"][:8] / "artifact-store"
+    )
+
+
+def _adjudicated_successor_canonical_store(
+    context: AdjudicatedSuccessorRecoveryContext,
+) -> None:
+    expected = _adjudicated_successor_store_path(context.request)
+    require(
+        context.prior_store.root == expected
+        and context.prior_store.root.resolve() == expected.resolve(),
+        "adjudicated_successor_canonical_store_mismatch",
+    )
+    # Traverse the fixed owner path through the existing protected, no-symlink
+    # directory owner. A repinned configuration cannot choose another claim root.
+    directory = _open_directory(expected)
+    os.close(directory)
+
+
+@dataclass(frozen=True, slots=True)
+class AdjudicatedSuccessorRecoveryContext:
+    """One contained failed adjudicated attempt, with every ancestor retained."""
+
+    predecessor: AdjudicatedPostAclRecoveryContext
+    prior_store: ArtifactStore
+    request: CpAdjudicatedPostAclRequestV1
+    host_nonce: str
+    historical_authorization: HistoricalCommittedAuthorization
+    proof: FenceProof
+    predecessor_frontier_claim_digest: str
+    pre_routing_receipt_digest: str
+    evidence: Mapping[str, str]
+    quiescence_digest: str
+    inventory: Mapping[str, str]
+    adjudication: AclOpenIntervalAdjudicationV1
+    present_measurement: CandidateMeasurementV1
+    context_digest: str
+
+    @property
+    def historical(self) -> PostAclRecoveryContext:
+        return self.predecessor.historical
+
+    @property
+    def original(self) -> CommittedMigrationContext:
+        return self.predecessor.historical.original
+
+    @property
+    def original_proof(self) -> FenceProof:
+        return self.original.original_proof
+
+    @property
+    def measurement(self) -> CandidateMeasurementV1:
+        document = read_json(self.prior_store.read(self.quiescence_digest))
+        _shape(document, CandidateQuiescenceProofV1)
+        snapshot = read_json(self.prior_store.read(cast(str, document["after_digest"])))
+        _shape(snapshot, CandidateSnapshotV1)
+        return cast(CandidateSnapshotV1, snapshot)["measurement"]
+
+    def recovery_context(self) -> RecoveryContexts:
+        return self.original.recovery
+
+
+def adjudicated_successor_frontier_key(
+    context: AdjudicatedSuccessorRecoveryContext,
+) -> str:
+    # Deliberately share the existing attempt-key domain: any other protocol that
+    # consumes this failed attempt contends for the same consumption name.
+    return digest(
+        {
+            "schema": "dotmac.cp_failed_candidate_frontier_key/1",
+            "original_frontier_key": committed_frontier_key(context.original),
+            "failed_request_digest": digest(context.request),
+            "failed_host_nonce": context.host_nonce,
+        }
+    )
+
+
+def adjudicated_successor_basis(
+    context: AdjudicatedSuccessorRecoveryContext,
+) -> AdjudicatedSuccessorBasisV1:
+    require(
+        type(context) is AdjudicatedSuccessorRecoveryContext,
+        "unsupported_recovery_generation",
+    )
+    store, prior = context.prior_store, context.request
+    return {
+        "context_digest": context.context_digest,
+        "predecessor_context_digest": context.predecessor.context_digest,
+        "predecessor_basis": prior["basis"],
+        "failed_request_digest": digest(prior),
+        "failed_host_nonce": context.host_nonce,
+        "failed_reservation_digest": raw_digest(
+            store.read(digest(prior), kind="reservation")
+        ),
+        "failed_authorization_digest": raw_digest(
+            context.historical_authorization.verification_bytes
+        ),
+        "failure_digest": context.evidence["failure"],
+        "acl_restored_digest": context.evidence["acl-restored"],
+        "quiescence_digest": context.quiescence_digest,
+        "pre_routing_receipt_digest": context.pre_routing_receipt_digest,
+        "predecessor_frontier_claim_digest": context.predecessor_frontier_claim_digest,
+        "original_fence_digest": context.original_proof.digest(),
+        "current_fence_digest": context.proof.digest(),
+        "current_fence_id": context.proof.fence_id,
+        "frontier_measurement_digest": digest(context.measurement),
+        "adjudication_digest": digest(context.adjudication),
+        "present_measurement_digest": digest(context.present_measurement),
+        "current_heartbeat_rowset_digest": context.adjudication["current_heartbeat"][
+            "rowset_digest"
+        ],
+    }
+
+
+def _adjudicated_successor_claim(
+    context: AdjudicatedSuccessorRecoveryContext,
+    request: CpAdjudicatedSuccessorRequestV1,
+    nonce: str,
+    fresh_reservation_digest: str,
+) -> dict[str, object]:
+    return {
+        "schema": "dotmac.cp_adjudicated_successor_frontier_reservation/1",
+        "frontier_key": adjudicated_successor_frontier_key(context),
+        "basis": request["basis"],
+        "request_digest": digest(request),
+        "host_nonce": nonce,
+        "fresh_reservation_digest": fresh_reservation_digest,
+    }
+
+
+def verify_adjudicated_successor_frontier(
+    context: AdjudicatedSuccessorRecoveryContext,
+    request: CpAdjudicatedSuccessorRequestV1,
+    *,
+    owned_successor_claim: bytes | None = None,
+) -> None:
+    """Validate the whole successor frontier, never a flattened prefix."""
+    from vendor_cp.deployment.transition_fence import FenceProof
+
+    # 1. Types of every ancestor and of both requests.
+    require(
+        type(context) is AdjudicatedSuccessorRecoveryContext,
+        "unsupported_recovery_generation",
+    )
+    predecessor = context.predecessor
+    require(
+        type(predecessor) is AdjudicatedPostAclRecoveryContext,
+        "unsupported_recovery_generation",
+    )
+    _post_acl_ancestors(predecessor.historical)
+    _shape(request, CpAdjudicatedSuccessorRequestV1)
+    _shape(context.request, CpAdjudicatedPostAclRequestV1)
+    _shape(context.host_nonce, Nonce)
+    sha(context.context_digest)
+    _adjudicated_successor_canonical_store(context)
+    prior, store = context.request, context.prior_store
+    # 2. The contained attempt's protected authorization.
+    authorization = context.historical_authorization
+    authorization.verify(prior)
+    require(
+        prior["basis"] == adjudicated_post_acl_basis(predecessor)
+        and prior["adjudication"] == predecessor.adjudication,
+        "adjudicated_successor_predecessor_mismatch",
+    )
+    # 3. The contained attempt's reservation and authorization bytes.
+    reservation_raw = store.read(digest(prior), kind="reservation")
+    authorization_raw = authorization.verification_bytes
+    require(
+        read_json(reservation_raw)
+        == {
+            "schema": "dotmac.cp_transition_attempt/2",
+            "request_digest": digest(prior),
+            "host_nonce": context.host_nonce,
+            "authorization_run_id": prior["authorization_run_id"],
+            "authorization_run_attempt": prior["authorization_run_attempt"],
+            "verification_digest": raw_digest(authorization_raw),
+        },
+        "adjudicated_successor_reservation_mismatch",
+    )
+    require(
+        store.read(raw_digest(authorization_raw)) == authorization_raw,
+        "authorization_bytes_mismatch",
+    )
+    # 4. The spent predecessor claim, read from the predecessor's own store.
+    spent = predecessor.historical.prior_store.read(
+        post_acl_recovery_frontier_key(predecessor.historical), kind="reservation"
+    )
+    require(
+        raw_digest(spent) == context.predecessor_frontier_claim_digest
+        and read_json(spent)
+        == _adjudicated_post_acl_claim(
+            predecessor, prior, context.host_nonce, raw_digest(reservation_raw)
+        ),
+        "adjudicated_successor_spent_claim_mismatch",
+    )
+    # 5. R's unchanged receipt verifier reverifies the whole older frontier.
+    pre_raw = store.read(context.pre_routing_receipt_digest, kind="receipt")
+    pre = verify_adjudicated_post_acl_receipt(
+        pre_raw,
+        store=store,
+        request=prior,
+        host_nonce=context.host_nonce,
+        recovery=context.original.recovery,
+        context=predecessor,
+    )
+    require(
+        pre["phase"] == "pre-routing"
+        and set(pre["evidence"]) == ADJUDICATED_POST_ACL_PRE_ACL_EVIDENCE,
+        "adjudicated_successor_receipt_mismatch",
+    )
+    # 6. Retained evidence, including the ACL restoration and the failure.
+    require(
+        set(context.evidence)
+        == ADJUDICATED_POST_ACL_PRE_ACL_EVIDENCE | {"acl-restored", "failure"},
+        "adjudicated_successor_prefix_mismatch",
+    )
+    require(
+        all(context.evidence[k] == v for k, v in pre["evidence"].items()),
+        "adjudicated_successor_receipt_mismatch",
+    )
+    retained = dict(context.evidence)
+    for kind in ("acl-restored", "failure"):
+        _validate_adjudicated_post_acl_evidence(
+            read_json(store.read(retained[kind])),
+            request=prior,
+            nonce=context.host_nonce,
+            kind=kind,
+            store=store,
+            evidence=retained,
+            recovery=context.original.recovery,
+            context=predecessor,
+        )
+    # 7. Quiescence, and the measurement at the frontier.
+    cleanup = read_json(store.read(retained["candidate-removed-fenced"]))["result"]
+    require(
+        isinstance(cleanup, dict)
+        and cleanup.get("quiescence_digest") == context.quiescence_digest,
+        "adjudicated_successor_quiescence_mismatch",
+    )
+    _verify_candidate_quiescence(
+        context.quiescence_digest, request=prior, nonce=context.host_nonce, store=store
+    )
+    require(
+        canonical_json(context.measurement)
+        == canonical_json(predecessor.present_measurement),
+        "adjudicated_successor_measurement_mismatch",
+    )
+    # 8. The single fence record, held under the contained attempt's nonce.
+    proof, original = context.proof, context.original_proof
+    FenceProof.from_document(
+        read_json(store.read(proof.digest())), expected_digest=proof.digest()
+    )
+    require(
+        proof.database == prior["database"] and proof.fence_id == context.host_nonce,
+        "adjudicated_successor_fence_mismatch",
+    )
+    require(
+        original.prior_acl == proof.prior_acl
+        and original.prior_grants == proof.prior_grants
+        and original.member_roles == proof.member_roles
+        and original.fenced_roles == proof.fenced_roles
+        and original.absent_roles == proof.absent_roles,
+        "adjudicated_successor_fence_lineage_mismatch",
+    )
+    # 9. Distinctness of every generation's context, authorization, nonce,
+    #    request, attempt and store.
+    chain = (
+        predecessor.historical,
+        predecessor.historical.predecessor,
+        predecessor.historical.predecessor.predecessor,
+        context.original,
+    )
+    contexts = {
+        context.context_digest,
+        predecessor.context_digest,
+        *(x.context_digest for x in chain),
+    }
+    require(len(contexts) == 6, "duplicate_recovery_context")
+    authorizations: list[
+        AdjudicatedSuccessorRecoveryContext
+        | PostAclRecoveryContext
+        | FailedCandidateContextV2
+        | FailedCandidateContext
+        | CommittedMigrationContext
+    ] = [context, *chain]
+    require(
+        len({x.historical_authorization.context_digest for x in authorizations}) == 5,
+        "duplicate_authorization_context",
+    )
+    require(
+        len({x.host_nonce for x in authorizations}) == 5,
+        "failed_candidate_nonce_reused",
+    )
+    requests = [x.request for x in authorizations]
+    require(
+        len({digest(x) for x in (*requests, request)}) == 6,
+        "duplicate_recovery_request",
+    )
+    require(
+        len(
+            {
+                (x["authorization_run_id"], x["authorization_run_attempt"])
+                for x in (*requests, request)
+            }
+        )
+        == 6,
+        "failed_candidate_authorization_reused",
+    )
+    paths = [x.prior_store.root.resolve() for x in authorizations]
+    require(
+        len(set(paths)) == 5
+        and len({(p.stat().st_dev, p.stat().st_ino) for p in paths}) == 5,
+        "recovery_store_reused",
+    )
+    # 10. Target and identity are those of the contained attempt.
+    for name in PLAN_FIELDS:
+        require(
+            cast(dict[str, object], request)[name]
+            == cast(dict[str, object], prior)[name],
+            "adjudicated_successor_target_or_identity_mismatch",
+        )
+    # 11. The closed store inventory, recomputed from bytes.
+    closure: dict[str, str] = {}
+
+    def include(checksum: str, *, kind: str = "evidence") -> None:
+        closure[store._name(checksum, kind)] = raw_digest(
+            store.read(checksum, kind=kind)
+        )
+
+    include(digest(prior), kind="reservation")
+    for checksum in (
+        *retained.values(),
+        raw_digest(authorization_raw),
+        proof.digest(),
+        context.quiescence_digest,
+        context.measurement["catalogue_digest"],
+    ):
+        include(checksum)
+    quiescence = read_json(store.read(context.quiescence_digest))
+    include(cast(str, quiescence["after_digest"]))
+    include(context.pre_routing_receipt_digest, kind="receipt")
+    require(dict(context.inventory) == closure, "adjudicated_successor_inventory")
+    expected = dict(closure)
+    # 12. The Variant N adjudication, against the frontier and present boundary.
+    validate_acl_open_interval_adjudication(
+        context.adjudication,
+        historical_measurement=context.measurement,
+        present_measurement=context.present_measurement,
+        acl_restored_digest=retained["acl-restored"],
+        failure_digest=retained["failure"],
+    )
+    # 13. The request is bound to exactly this context and adjudication.
+    require(
+        request["basis"] == adjudicated_successor_basis(context)
+        and request["adjudication"] == context.adjudication,
+        "adjudicated_successor_binding_mismatch",
+    )
+    if owned_successor_claim is not None:
+        owned = read_json(owned_successor_claim)
+        _shape(owned.get("host_nonce"), Nonce)
+        _shape(owned.get("fresh_reservation_digest"), Digest)
+        require(
+            owned["host_nonce"] not in {x.host_nonce for x in authorizations},
+            "failed_candidate_nonce_reused",
+        )
+        require(
+            owned
+            == _adjudicated_successor_claim(
+                context,
+                request,
+                cast(str, owned["host_nonce"]),
+                cast(str, owned["fresh_reservation_digest"]),
+            ),
+            "adjudicated_successor_frontier_owner_mismatch",
+        )
+        key = adjudicated_successor_frontier_key(context)
+        require(
+            store.read(key, kind="reservation") == owned_successor_claim,
+            "adjudicated_successor_frontier_consumed",
+        )
+        expected[store._name(key, "reservation")] = raw_digest(owned_successor_claim)
+    directory = _open_directory(store.root)
+    try:
+        require(
+            set(os.listdir(directory)) == set(expected),
+            "adjudicated_successor_inventory",
+        )
+        for name, checksum in expected.items():
+            stem, kind, _ = name.split(".")
+            require(
+                raw_digest(store.read("sha256:" + stem, kind=kind)) == checksum,
+                "adjudicated_successor_inventory",
+            )
+    finally:
+        os.close(directory)
