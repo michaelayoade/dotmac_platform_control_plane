@@ -16,11 +16,14 @@ import ssl
 import sys
 import types
 import time
+from datetime import datetime, timezone
 
 ROOT = Path("/root/cp-normal-live-20261129-r1")
 RUN = "cp-normal-live-20261129-r1"
 USER = "cp-bundle-reader"
 NAME = "cp-normal-bundle-20261129-r1"
+CUTOFF_TEXT = "2026-12-06T00:00:00Z"
+CUTOFF = datetime(2026, 12, 6, tzinfo=timezone.utc).timestamp()
 R2_RECEIPT = Path(
     "/root/cp-artifact-bootstrap-receipts/cp-artifact-bootstrap-20261127-r2/lifecycle/receipt.json"
 )
@@ -105,7 +108,8 @@ def load(config_sha, cleanup=False):
     ):
         raise Refused("entrypoint_source_hash")
     if (
-        cfg["run"] != RUN
+        cfg.get("expires") != CUTOFF_TEXT
+        or cfg["run"] != RUN
         or cfg["reader_token_name"] != NAME
         or cfg["cp_require_restricted"] is not False
     ):
@@ -176,9 +180,13 @@ def action(operation, backend):
     if operation == "metadata":
         return backend.metadata(USER)
     if operation == "mint":
+        if time.time() >= CUTOFF:
+            raise Refused("packet_expired")
         baseline = backend.metadata(USER)
         backend.require_reader_ready(baseline)
         exclusive_json(ROOT / "mint-intent.json", {"run": RUN, "baseline": baseline})
+        if time.time() >= CUTOFF:
+            raise Refused("packet_expired")
         return backend.mint(USER, NAME, "read:package")
     if operation == "revoke":
         raw = sys.stdin.buffer.read(4097)

@@ -1,6 +1,6 @@
 """One CP reader issuance, with injected effects; source preparation is not authority.
 
-No GitHub/SSH client lives here. Token bytes reach only the injected direct
+No GitHub/SSH client lives here. Token material reaches only the fixed status probe and injected direct
 secret-delivery sink. The orchestrator retains no token value in its result.
 """
 

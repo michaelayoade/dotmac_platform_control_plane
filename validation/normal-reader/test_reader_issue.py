@@ -238,6 +238,7 @@ class DeliveryBoundaryTests(unittest.TestCase):
                     "secrets": {"total_count": 0, "secrets": []},
                     "variables": {"total_count": 0, "variables": []},
                 }
+                io.packet = {"expires": delivery.CUTOFF_TEXT}
                 io.before_environment = copy.deepcopy(base)
                 changed = copy.deepcopy(base)
                 if fault == "occupied":
@@ -289,6 +290,7 @@ class DeliveryBoundaryTests(unittest.TestCase):
 
     def test_packet_interpreter_mismatch_refuses_before_source_import(self):
         packet = {
+            "expires": delivery.CUTOFF_TEXT,
             "python_binary": "/unapproved/python",
             "python_binary_sha256": "0" * 64,
         }
@@ -298,6 +300,59 @@ class DeliveryBoundaryTests(unittest.TestCase):
 
             with self.assertRaisesRegex(delivery.Stopped, "python_binary"):
                 delivery.load(hashlib.sha256(raw).hexdigest())
+
+
+class CutoffTests(unittest.TestCase):
+    def test_expired_packet_refuses_before_module_import(self):
+        raw = json.dumps({"expires": delivery.CUTOFF_TEXT}).encode()
+        import hashlib
+
+        with mock.patch.object(
+            delivery, "protected", return_value=raw
+        ), mock.patch.object(delivery.time, "time", return_value=delivery.CUTOFF + 1):
+            with self.assertRaisesRegex(delivery.Stopped, "packet_expired"):
+                delivery.load(hashlib.sha256(raw).hexdigest())
+
+    def test_expired_mint_and_delivery_never_invoke_effect(self):
+        io = object.__new__(delivery.IO)
+        io.packet = {"expires": delivery.CUTOFF_TEXT}
+        io.remote = mock.Mock()
+        io.delivery_attempted = False
+        with mock.patch.object(delivery.time, "time", return_value=delivery.CUTOFF + 1):
+            with self.assertRaisesRegex(delivery.Stopped, "packet_expired"):
+                io.mint(issue.USER, issue.NAME, issue.SCOPE)
+            with self.assertRaisesRegex(delivery.Stopped, "packet_expired"):
+                io.deliver(TOKEN)
+        io.remote.assert_not_called()
+        self.assertFalse(io.delivery_attempted)
+
+    def test_remote_expired_mint_refuses_before_metadata(self):
+        backend = mock.Mock()
+        with mock.patch.object(remote.time, "time", return_value=remote.CUTOFF + 1):
+            with self.assertRaisesRegex(remote.Refused, "packet_expired"):
+                remote.action("mint", backend)
+        backend.metadata.assert_not_called()
+        backend.mint.assert_not_called()
+
+    def test_exact_cleanup_stays_available_after_cutoff(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(
+            remote, "ROOT", Path(t)
+        ), mock.patch.object(remote.time, "time", return_value=remote.CUTOFF + 1):
+            baseline = {"tokens": []}
+            (Path(t) / "mint-intent.json").write_text(
+                json.dumps({"baseline": baseline})
+            )
+            backend = mock.Mock()
+            backend.sql = {"build_revocation_sql": lambda b: "guardedSQL"}
+            backend.metadata.return_value = baseline
+            data = mock.Mock()
+            data.buffer = io.BytesIO(b'{"token_id":32}')
+            with mock.patch.object(remote.sys, "stdin", data), mock.patch.object(
+                remote, "protected", side_effect=lambda p: p.read_bytes()
+            ):
+                result = remote.action("revoke", backend)
+            self.assertEqual(result["status"], "COMMITTED_ABSENCE_VERIFIED")
+            backend.revoke.assert_called_once()
 
 
 if __name__ == "__main__":

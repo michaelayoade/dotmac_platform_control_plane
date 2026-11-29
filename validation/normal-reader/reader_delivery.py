@@ -17,16 +17,24 @@ import subprocess
 import sys
 import time
 import types
+from datetime import datetime, timezone
 
 HERE = Path(__file__).resolve().parent
 REPO = "michaelayoade/dotmac_platform_control_plane"
 ENV = "dependency-bundle"
 SECRET = "FORGEJO_BUNDLE_READ_TOKEN"
 MAIN = "09be955befd66232d8e452474873dbf5c85ddab0"
+CUTOFF_TEXT = "2026-12-06T00:00:00Z"
+CUTOFF = datetime(2026, 12, 6, tzinfo=timezone.utc).timestamp()
 
 
 class Stopped(Exception):
     pass
+
+
+def check_expiry(packet):
+    if packet.get("expires") != CUTOFF_TEXT or time.time() >= CUTOFF:
+        raise Stopped("packet_expired")
 
 
 def protected(path, limit=1048576):
@@ -71,6 +79,7 @@ def load(packet_sha):
     if hashlib.sha256(raw).hexdigest() != packet_sha:
         raise Stopped("packet_hash")
     packet = json.loads(raw)
+    check_expiry(packet)
     interpreter = Path(packet["python_binary"])
     if (
         Path(sys.executable).resolve() != interpreter
@@ -342,12 +351,14 @@ class IO:
             "read:package",
         ):
             raise Stopped("mint_scope")
+        check_expiry(self.packet)
         return self.remote("mint")
 
     def validate_binding(self, binding):
         self.modules["reader_revocation_sql"].build_revocation_sql(binding)
 
     def deliver(self, value):
+        check_expiry(self.packet)
         current = self.environment()
         before = self.before_environment
         self.modules["github_boundary"].verify_environment(
@@ -374,6 +385,7 @@ class IO:
             )
         ):
             raise Stopped("pre_delivery_policy_or_sink_drift")
+        check_expiry(self.packet)
         self.delivery_attempted = True
         q = subprocess.run(
             [self.gh, "secret", "set", SECRET, "--env", ENV, "--repo", REPO],
