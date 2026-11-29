@@ -11,10 +11,8 @@ execution.
 ## Recursion is closed after R'
 
 The Nov-28 failed adjudicated attempt may be consumed once. R' failures are NOT
-predecessors. No R' context, request, claim or receipt is accepted as history by
-any strict, adjudicated or successor verifier, and R's ancestor checks refuse it
-with `unsupported_recovery_generation`. A complete R' receipt may anchor the
-next ordinary transition; an incomplete one never anchors anything.
+predecessors. No failed or incomplete R' attempt (its context, request, claim or receipts) is accepted as a recovery predecessor by any strict, adjudicated or successor verifier, so recursion is closed. A complete R' receipt is history only as the previous-receipt anchor of the next ordinary transition. R's ancestor checks refuse an R' context with
+`unsupported_recovery_generation`; an incomplete receipt never anchors anything.
 
 ## What is bound
 
