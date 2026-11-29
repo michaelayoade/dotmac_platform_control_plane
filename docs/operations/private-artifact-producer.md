@@ -1,5 +1,10 @@
 # Reviewed private artifact producer — normal-input source preparation
 
+<!-- kernel-pin: snapshot -->
+
+This baseline handoff records the reviewed source of 29 November 2026.
+A later dependency-pair decision must refresh its explicit profile and evidence.
+
 The finite operator route is live and its merge/main-CI evidence is recorded in
 `ci-bootstrap.md`. Normal producer activation is still held. Source tests cannot
 prove GitHub environment restrictions, token custody or a live registry request.
