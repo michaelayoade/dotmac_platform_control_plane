@@ -40,38 +40,113 @@ def _steps(job: str) -> list[str]:
 
 
 def test_normal_ci_has_no_secret_mapping_or_private_registry_route() -> None:
-    ci = _commands(_text(".github/workflows/ci.yml"))
-    # Forbid all secret references, including bracket syntax and renamed envs.
-    assert not re.search(r"\bsecrets\s*(?:\.|\[)", ci, re.IGNORECASE)
-    # Anchors/aliases must not hide inherited mappings from these source checks.
-    assert not re.search(r"(?:^|\s)[&*][A-Za-z_]", ci)
-    for forbidden in (
-        "FORGEJO",
-        "registry.dotmac.io",
-        ".netrc",
-        "curl ",
-        "--extra-index-url",
-    ):
-        assert forbidden not in ci
-    jobs = _jobs(ci)
-    assert set(jobs) == {"check", "postgres", "kernel-pin", "image"}
-    for job in jobs.values():
-        assert (
-            "CI_BOOTSTRAP_APPROVED_HEAD: ${{ vars.CI_BOOTSTRAP_APPROVED_HEAD }}" in job
-        )
-        fetch = [step for step in _steps(job) if " bootstrap-fetch " in step]
-        assert len(fetch) == 1
-        assert "if:" not in fetch[0] and "continue-on-error:" not in fetch[0]
-        for step in _steps(job):
-            if "uses: actions/checkout@" in step and "repository:" not in step:
+    workflows = {
+        "ci.yml": {"check", "postgres", "kernel-pin", "image"},
+        "gate0-sshd-conformance.yml": {"installed-sshd"},
+        "rehearsal-issuer-harness.yml": {"rehearsal-issuer-harness"},
+    }
+    for filename, expected_jobs in workflows.items():
+        ci = _commands(_text(".github/workflows/" + filename))
+        # Include renamed env mappings and bracket syntax, but not Python's
+        # standard-library secrets module for disposable fixture randomness.
+        assert not re.search(r"\$\{\{[^}\n]*\bsecrets\s*(?:\.|\[)", ci, re.IGNORECASE)
+        assert not re.search(r"(?:^|\s)[&*][A-Za-z_]", ci)
+        for forbidden in (
+            "FORGEJO",
+            "registry.dotmac.io",
+            ".netrc",
+            "--extra-index-url",
+            "--index-url",
+        ):
+            assert forbidden not in ci
+        # The issuer's disposable OpenBao health probe remains loopback-only.
+        for line in ci.splitlines():
+            if "curl " in line:
+                assert "curl -fsS http://127.0.0.1:18200/v1/sys/health " in line
+        jobs = _jobs(ci)
+        assert set(jobs) == expected_jobs
+        for job in jobs.values():
+            assert (
+                "CI_BOOTSTRAP_APPROVED_HEAD: ${{ vars.CI_BOOTSTRAP_APPROVED_HEAD }}"
+                in job
+            )
+            steps = _steps(job)
+            fetch = [step for step in steps if " bootstrap-fetch " in step]
+            assert len(fetch) == 1
+            assert "if:" not in fetch[0] and "continue-on-error:" not in fetch[0]
+            own_checkouts = [
+                step
+                for step in steps
+                if "uses: actions/checkout@" in step and "repository:" not in step
+            ]
+            assert len(own_checkouts) == 1
+            assert steps.index(own_checkouts[0]) < steps.index(fetch[0])
+            for step in own_checkouts:
                 assert "fetch-depth: 0" in step
                 assert "persist-credentials: false" in step
+    jobs = _jobs(_commands(_text(".github/workflows/ci.yml")))
     for name in ("check", "postgres", "kernel-pin"):
         install = [step for step in _steps(jobs[name]) if " bootstrap-install " in step]
         assert len(install) == 1
         assert '"$RUNNER_TEMP/poetry-bootstrap/bin/python"' in install[0]
         assert "--only-main" not in install[0]
         assert "if:" not in install[0] and "continue-on-error:" not in install[0]
+
+
+def test_companion_workflows_keep_installed_boundaries_and_exact_wheelset() -> None:
+    gate = _commands(_text(".github/workflows/gate0-sshd-conformance.yml"))
+    for command in (
+        'runtime_root="$(mktemp -d /tmp/gate0-installed-runtime.XXXXXXXX)"',
+        "export POETRY_VIRTUALENVS_IN_PROJECT=false",
+        'export POETRY_VIRTUALENVS_PATH="$runtime_root"',
+        'echo "POETRY_VIRTUALENVS_IN_PROJECT=false" >> "$GITHUB_ENV"',
+        'echo "POETRY_VIRTUALENVS_PATH=$runtime_root" >> "$GITHUB_ENV"',
+        '"$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/'
+        "warm_reviewed_private_artifacts.py bootstrap-install --inputs ",
+        "poetry build --format wheel",
+        "poetry run python -m pip install --force-reinstall --no-deps dist/*.whl",
+        'sudo chown -R root:root "$runtime_root"',
+        'sudo chmod -R go-w "$runtime_root"',
+        'cd "$task_dir"',
+        "sudo --preserve-env=GITHUB_ACTIONS,GATE0_SSHD_QUALIFICATION_JSON ",
+        '"$python_path" -m pytest -c /dev/null -q test_gate0_real_sshd.py',
+    ):
+        assert command in gate
+    assert gate.index(" bootstrap-fetch ") < gate.index(" bootstrap-install ")
+    assert gate.index(" bootstrap-install ") < gate.index("poetry build --format wheel")
+    issuer = _commands(_text(".github/workflows/rehearsal-issuer-harness.yml"))
+    steps = _steps(_jobs(issuer)["rehearsal-issuer-harness"])
+    copied = next(step for step in steps if step.startswith("name: Copy the locked"))
+    assert issuer.index(" bootstrap-fetch ") < issuer.index(copied)
+    for command in (
+        'lock["artifacts"].values()',
+        'filename = spec["filename"]',
+        "pathlib.Path(filename).name == filename",
+        "not inputs.is_symlink()",
+        "not files.is_symlink()",
+        "source.is_file() and not source.is_symlink()",
+        "destination.mkdir(mode=0o700)",
+        "shutil.copyfile(source, destination / filename)",
+        'assert set(wheels) == {spec["filename"]',
+        "hashlib.sha256(approval_wheel.read_bytes()).hexdigest() == expected",
+        'digest != spec["sha256"]',
+    ):
+        assert command in copied
+    assert "pip download" not in copied
+    assert "files.glob(" not in copied and "inputs.glob(" not in copied
+    for command in (
+        "poetry build",
+        'pip install --no-deps "$wheel"',
+        "--require-hashes",
+        "rehearsal_issuer_harness/public-requirements.lock",
+        "--control-wheel",
+        "--kernel-wheel",
+        "--public-wheelhouse",
+        "conformance/test_host_admission_conformance.py",
+        "assert len(cases) == len(expected) == 35",
+        '"skipped", "failure", "error"',
+    ):
+        assert command in issuer
 
 
 def test_normal_ci_retains_test_gates_and_local_kernel_mutation() -> None:

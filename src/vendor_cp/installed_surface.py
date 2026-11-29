@@ -239,6 +239,16 @@ BASELINE: Final[dict[tuple[str, str], tuple[str, ...]]] = {
     ("python_scripts", ".github/workflows/ci.yml"): (
         "python scripts/check_d16_bundle_junit.py",
         "python scripts/kernel_floor.py",
+        "python3 scripts/warm_reviewed_private_artifacts.py",
+    ),
+    ("python_scripts", ".github/workflows/gate0-sshd-conformance.yml"): (
+        "python3 scripts/warm_reviewed_private_artifacts.py",
+    ),
+    ("python_scripts", ".github/workflows/rehearsal-issuer-harness.yml"): (
+        "python3 scripts/warm_reviewed_private_artifacts.py",
+    ),
+    ("python_scripts", ".github/workflows/private-artifact-produce.yml"): (
+        "python3 -B scripts/warm_reviewed_private_artifacts.py",
     ),
     ("python_scripts", ".github/workflows/kernel-lock.yml"): (
         "python scripts/kernel_lock.py",
@@ -288,6 +298,10 @@ BASELINE: Final[dict[tuple[str, str], tuple[str, ...]]] = {
 #: cannot say what would remove it is an exemption nobody will remove.
 BASELINE_REASONS: Final[dict[str, str]] = {
     ".github/workflows/ci.yml": (
+        "Finite operator-bootstrap admission runs before dependencies are "
+        "installed and checks this hosted checkout and its actual input pair. "
+        "It is CI input plumbing, not a production operator command; this "
+        "invocation retires with the finite bootstrap input path. "
         "The D16 bundle gate checks pytest's JUnit result from this same hosted "
         "checkout so an optional Foundation import cannot turn four required "
         "cases into a green skip. Its script-path invocation retires when that "
@@ -307,6 +321,24 @@ BASELINE_REASONS: Final[dict[str, str]] = {
         "operator surface. (That script is deliberately not named here: this "
         "module may not hold its name as a literal, because the checks that "
         "need it read it from installed metadata.)"
+    ),
+    ".github/workflows/gate0-sshd-conformance.yml": (
+        "Finite bootstrap input admission precedes dependency installation on "
+        "the disposable CI runner. The conformance worker still runs the "
+        "installed application wheel outside the checkout. This admission "
+        "invocation retires with the finite bootstrap input path."
+    ),
+    ".github/workflows/rehearsal-issuer-harness.yml": (
+        "Finite bootstrap admission precedes copying the three independently "
+        "hash-checked wheels into the isolated harness. No production operator "
+        "executes this source path. Retires with the finite bootstrap input path."
+    ),
+    ".github/workflows/private-artifact-produce.yml": (
+        "The inactive main-only producer binds reviewed candidate inputs as "
+        "data before any candidate dependency is installed. Its trusted source "
+        "guard cannot depend on installing that candidate. Retires when this "
+        "guard is available as independently distributed trusted CI tooling "
+        "without resolving the candidate; it is not a production operator CLI."
     ),
     ".github/workflows/kernel-lock.yml": (
         "These checks decide whether the credential may be held at all, so they "

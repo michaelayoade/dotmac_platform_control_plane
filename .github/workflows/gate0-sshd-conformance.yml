@@ -13,18 +13,20 @@ jobs:
   installed-sshd:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      CI_BOOTSTRAP_APPROVED_HEAD: ${{ vars.CI_BOOTSTRAP_APPROVED_HEAD }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
       - uses: ./.github/actions/setup-poetry
+      - name: Fetch and admit reviewed CI bootstrap inputs
+        run: python3 scripts/warm_reviewed_private_artifacts.py bootstrap-fetch --out "$RUNNER_TEMP/cp-ci-inputs"
       - name: Install locked dependencies and the built wheel
-        env:
-          POETRY_HTTP_BASIC_FORGEJO_USERNAME: ci-reader
-          POETRY_HTTP_BASIC_FORGEJO_PASSWORD: ${{ secrets.FORGEJO_READ_TOKEN }}
         run: |
           runtime_root="$(mktemp -d /tmp/gate0-installed-runtime.XXXXXXXX)"
           chmod 755 "$runtime_root"
@@ -32,7 +34,7 @@ jobs:
           export POETRY_VIRTUALENVS_PATH="$runtime_root"
           echo "POETRY_VIRTUALENVS_IN_PROJECT=false" >> "$GITHUB_ENV"
           echo "POETRY_VIRTUALENVS_PATH=$runtime_root" >> "$GITHUB_ENV"
-          poetry install
+          "$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/warm_reviewed_private_artifacts.py bootstrap-install --inputs "$RUNNER_TEMP/cp-ci-inputs"
           poetry build --format wheel
           poetry run python -m pip install --force-reinstall --no-deps dist/*.whl
           # The unprivileged SSH worker must traverse the installed interpreter

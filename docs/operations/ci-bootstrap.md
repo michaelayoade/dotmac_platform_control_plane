@@ -32,7 +32,10 @@ skipping a required test. The finite profile expires on 6 December 2026 UTC.
 This is explicitly operator provenance, never normal producer run evidence.
 The original main-only producer admission and a17 closed plan remain separate.
 
-Normal CI keeps every existing job and test. Installation uses the admitted
+Normal CI and its Gate 0 SSH and rehearsal-issuer companion workflows keep every
+existing job and test. The issuer copies exactly its three pinned wheel files
+from the admitted bundle and retains its independent hash/installed checks.
+Installation uses the admitted
 loopback index without Forgejo credentials, private source distributions are
 not built, and canonical manifest/lock bytes are restored on success or failure.
 The historical fixture uses the same owned dependency-only overlay; it retains

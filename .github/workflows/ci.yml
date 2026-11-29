@@ -514,6 +514,17 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Retain bootstrap and historical build provenance
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bootstrap-build-inputs-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            native-source-build-inputs.json
+            ${{ runner.temp }}/cp-ci-inputs/bootstrap-origin.json
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Remove the disposable historical test image
         if: always()
         run: |
