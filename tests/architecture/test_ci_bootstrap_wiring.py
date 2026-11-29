@@ -71,8 +71,16 @@ def test_normal_ci_has_no_secret_mapping_or_private_registry_route() -> None:
                 in job
             )
             steps = _steps(job)
-            fetch = [step for step in steps if " bootstrap-fetch " in step]
+            fetch = [
+                step for step in steps if "normal_private_inputs.py fetch " in step
+            ]
             assert len(fetch) == 1
+            assert "GITHUB_TOKEN: ${{ github.token }}" in fetch[0]
+            assert (
+                "CP_PRIVATE_INPUTS_PROFILE: ${{ vars.CP_PRIVATE_INPUTS_PROFILE }}"
+                in job
+            )
+            assert "  actions: read" in ci
             assert "if:" not in fetch[0] and "continue-on-error:" not in fetch[0]
             own_checkouts = [
                 step
@@ -86,7 +94,11 @@ def test_normal_ci_has_no_secret_mapping_or_private_registry_route() -> None:
                 assert "persist-credentials: false" in step
     jobs = _jobs(_commands(_text(".github/workflows/ci.yml")))
     for name in ("check", "postgres", "kernel-pin"):
-        install = [step for step in _steps(jobs[name]) if " bootstrap-install " in step]
+        install = [
+            step
+            for step in _steps(jobs[name])
+            if "normal_private_inputs.py install " in step
+        ]
         assert len(install) == 1
         assert '"$RUNNER_TEMP/poetry-bootstrap/bin/python"' in install[0]
         assert "--only-main" not in install[0]
@@ -102,7 +114,7 @@ def test_companion_workflows_keep_installed_boundaries_and_exact_wheelset() -> N
         'echo "POETRY_VIRTUALENVS_IN_PROJECT=false" >> "$GITHUB_ENV"',
         'echo "POETRY_VIRTUALENVS_PATH=$runtime_root" >> "$GITHUB_ENV"',
         '"$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/'
-        "warm_reviewed_private_artifacts.py bootstrap-install --inputs ",
+        "normal_private_inputs.py install --inputs ",
         "poetry build --format wheel",
         "poetry run python -m pip install --force-reinstall --no-deps dist/*.whl",
         'sudo chown -R root:root "$runtime_root"',
@@ -112,12 +124,16 @@ def test_companion_workflows_keep_installed_boundaries_and_exact_wheelset() -> N
         '"$python_path" -m pytest -c /dev/null -q test_gate0_real_sshd.py',
     ):
         assert command in gate
-    assert gate.index(" bootstrap-fetch ") < gate.index(" bootstrap-install ")
-    assert gate.index(" bootstrap-install ") < gate.index("poetry build --format wheel")
+    assert gate.index("normal_private_inputs.py fetch ") < gate.index(
+        "normal_private_inputs.py install "
+    )
+    assert gate.index("normal_private_inputs.py install ") < gate.index(
+        "poetry build --format wheel"
+    )
     issuer = _commands(_text(".github/workflows/rehearsal-issuer-harness.yml"))
     steps = _steps(_jobs(issuer)["rehearsal-issuer-harness"])
     copied = next(step for step in steps if step.startswith("name: Copy the locked"))
-    assert issuer.index(" bootstrap-fetch ") < issuer.index(copied)
+    assert issuer.index("normal_private_inputs.py fetch ") < issuer.index(copied)
     for command in (
         'lock["artifacts"].values()',
         'filename = spec["filename"]',
@@ -204,9 +220,9 @@ def test_container_uses_readonly_inputs_and_restores_canonical_pair() -> None:
     assert "--mount=type=bind,from=cp_private,target=/run/cp-private,readonly" in docker
     assert (
         "/opt/poetry/bin/python "
-        "/tmp/cp-bootstrap-tools/warm_reviewed_private_artifacts.py" in docker
+        "/tmp/cp-bootstrap-tools/normal_private_inputs.py" in docker
     )
-    assert "bootstrap-install --inputs /run/cp-private --only-main" in docker
+    assert "install --inputs /run/cp-private --only-main" in docker
     assert "type=secret" not in docker and "FORGEJO" not in docker
     assert not re.search(r"COPY\s+--from=cp_private", docker)
     ci = _text(".github/workflows/ci.yml")
@@ -242,7 +258,7 @@ def test_container_uses_readonly_inputs_and_restores_canonical_pair() -> None:
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and node.func.id == "bootstrap_restored_pair"
-        for node in ast.walk(functions["bootstrap_install"])
+        for node in ast.walk(functions["shared_install"])
     )
 
 

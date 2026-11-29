@@ -71,13 +71,24 @@ jobs:
           test -z "$(git -C trusted-tooling ls-files --others --exclude-standard)"
           python3 -c 'import sys; assert sys.version_info >= (3, 12)'
 
+      - name: Checkout the fixed historical dependency pair as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 348c31315efaaca9ea23ea7c025d137a3afaad74
+          path: historical-pair
+          sparse-checkout: |
+            pyproject.toml
+            poetry.lock
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Bind only the reviewed manifest and lock as API data
         env:
           GITHUB_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          python3 -B scripts/warm_reviewed_private_artifacts.py bind \
+          python3 -B scripts/normal_private_producer.py bind \
             --tooling trusted-tooling --snapshot "$RUNNER_TEMP/cp-reviewed-pair"
 
       - name: Acquire exact private bytes and scan every bundle file before upload
@@ -86,8 +97,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -B scripts/warm_reviewed_private_artifacts.py acquire \
+          python3 -B scripts/normal_private_producer.py acquire \
             --snapshot "$RUNNER_TEMP/cp-reviewed-pair" \
+            --historical historical-pair \
             --out "$RUNNER_TEMP/cp-private-artifacts"
 
       - name: Upload the verified data bundle and nonsecret binding receipt

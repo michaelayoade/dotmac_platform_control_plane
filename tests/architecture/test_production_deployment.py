@@ -59,7 +59,7 @@ def test_runtime_image_uses_admitted_inputs_and_runs_unprivileged() -> None:
         "--mount=type=bind,from=cp_private,target=/run/cp-private,readonly"
         in dockerfile
     )
-    assert "bootstrap-install --inputs /run/cp-private --only-main" in dockerfile
+    assert "install --inputs /run/cp-private --only-main" in dockerfile
     assert "--mount=type=secret" not in dockerfile
     assert "POETRY_HTTP_BASIC_FORGEJO_PASSWORD" not in dockerfile
     assert not re.search(

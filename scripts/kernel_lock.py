@@ -2638,7 +2638,9 @@ def drift_problems(
 # ── evidence ────────────────────────────────────────────────────────────────
 
 
-def credential_encodings(credential: str) -> dict[str, str]:
+def credential_encodings(
+    credential: str, *, username: str = INDEX_USERNAME
+) -> dict[str, str]:
     """The forms of the credential worth looking for, keyed by a human label.
 
     An empty credential raises. A scan that cannot tell "no credential is
@@ -2658,15 +2660,15 @@ def credential_encodings(credential: str) -> dict[str, str]:
             f"{CREDENTIAL_ENV} is unset or empty. There is nothing to scan the "
             "evidence for, so this scan cannot say the evidence is clean."
         )
-    basic = f"{INDEX_USERNAME}:{credential}".encode()
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", username) is None:
+        raise Refusal("credential scan requires an explicit valid username")
+    basic = f"{username}:{credential}".encode()
     candidates = {
         "the credential itself": credential,
         "percent-encoded": urllib.parse.quote(credential, safe=""),
         "percent-encoded, spaces as +": urllib.parse.quote_plus(credential),
         "base64": base64.b64encode(credential.encode()).decode("ascii"),
-        f"base64 basic-auth ({INDEX_USERNAME}:...)": base64.b64encode(basic).decode(
-            "ascii"
-        ),
+        f"base64 basic-auth ({username}:...)": base64.b64encode(basic).decode("ascii"),
     }
     first_label: dict[str, str] = {}
     for label, form in candidates.items():
@@ -2674,10 +2676,12 @@ def credential_encodings(credential: str) -> dict[str, str]:
     return {label: form for form, label in first_label.items()}
 
 
-def credential_sightings(paths: Iterable[Path], credential: str) -> list[str]:
+def credential_sightings(
+    paths: Iterable[Path], credential: str, *, username: str = INDEX_USERNAME
+) -> list[str]:
     """`<file>: <which encoding>` for every place the credential still is."""
 
-    forms = credential_encodings(credential)
+    forms = credential_encodings(credential, username=username)
     found: list[str] = []
     for path in sorted(paths):
         payload = path.read_bytes()

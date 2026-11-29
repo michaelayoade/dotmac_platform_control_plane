@@ -17,13 +17,13 @@ RUN python -m venv "$POETRY_HOME" \
 WORKDIR /app
 
 COPY pyproject.toml poetry.lock README.md ./
-# Finite operator-bootstrap inputs are data in a read-only named context.
+# Admitted private inputs are data in a read-only named context.
 # The installer restores the exact canonical pair before the assembly is built.
 # No Forgejo credential or private artifact archive becomes an image layer.
-COPY scripts/kernel_lock.py scripts/warm_reviewed_private_artifacts.py /tmp/cp-bootstrap-tools/
+COPY scripts/kernel_lock.py scripts/warm_reviewed_private_artifacts.py scripts/normal_private_inputs.py /tmp/cp-bootstrap-tools/
 RUN --mount=type=bind,from=cp_private,target=/run/cp-private,readonly \
-    /opt/poetry/bin/python /tmp/cp-bootstrap-tools/warm_reviewed_private_artifacts.py \
-        bootstrap-install --inputs /run/cp-private --only-main \
+    /opt/poetry/bin/python /tmp/cp-bootstrap-tools/normal_private_inputs.py \
+        install --inputs /run/cp-private --only-main \
     && rm -rf /tmp/cp-bootstrap-tools
 
 # The assembly is INSTALLED, not put on an import path. Building the wheel here
