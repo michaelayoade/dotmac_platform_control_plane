@@ -223,6 +223,65 @@ class IssueTests(unittest.TestCase):
 
 
 class DeliveryBoundaryTests(unittest.TestCase):
+    def test_repository_root_and_child_api_paths_use_exact_transport(self):
+        io = object.__new__(delivery.IO)
+        io.gh = "/approved/gh"
+        root = "repos/" + delivery.REPO
+        for path in (root, root + "/commits/main"):
+            with self.subTest(path=path), mock.patch.object(
+                delivery.subprocess,
+                "run",
+                return_value=mock.Mock(returncode=0, stdout=b'{"id": 1}'),
+            ) as run:
+                self.assertEqual(io.gh_json(path), {"id": 1})
+                self.assertEqual(run.call_args.args[0], [io.gh, "api", path])
+
+    def test_repository_api_scope_still_refuses_other_roots_and_unsafe_paths(self):
+        io = object.__new__(delivery.IO)
+        root = "repos/" + delivery.REPO
+        paths = (
+            root + "-other",
+            root + "-other/commits/main",
+            "repos/another-owner/dotmac_platform_control_plane",
+            root + "/../other",
+            root + "/\\other",
+            root + "/commits/main\n",
+        )
+        with mock.patch.object(delivery.subprocess, "run") as run:
+            for path in paths:
+                with self.subTest(path=path):
+                    with self.assertRaisesRegex(delivery.Stopped, "API_scope"):
+                        io.gh_json(path)
+            run.assert_not_called()
+
+    def test_all_repository_metadata_reads_omit_trailing_slash(self):
+        for method in ("require_admission", "deliver", "verify_delivery"):
+            with self.subTest(method=method):
+                io = object.__new__(delivery.IO)
+                io.gh = "/approved/gh"
+                io.packet = {"expires": delivery.CUTOFF_TEXT}
+                io.canary_run, io.canary_sha = 1, "a" * 40
+                io.modules = {"github_boundary": mock.Mock()}
+                io.environment = mock.Mock(
+                    return_value={"environment": {}, "branches": {}}
+                )
+                io.before_environment = {}
+                with mock.patch.object(
+                    delivery.time, "time", return_value=delivery.CUTOFF - 1
+                ), mock.patch.object(
+                    delivery.subprocess,
+                    "run",
+                    side_effect=RuntimeError("stop_after_root_read"),
+                ) as run:
+                    args = () if method == "require_admission" else (TOKEN,)
+                    with self.assertRaisesRegex(RuntimeError, "stop_after_root_read"):
+                        getattr(io, method)(*args)
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(
+                    run.call_args.args[0],
+                    [io.gh, "api", "repos/" + delivery.REPO],
+                )
+
     def test_pre_delivery_drift_never_sets_or_deletes_an_unowned_sink(self):
         for fault in ("occupied", "policy", "variables"):
             with self.subTest(fault=fault):

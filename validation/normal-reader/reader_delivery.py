@@ -166,8 +166,9 @@ class IO:
         )
 
     def gh_json(self, path):
+        repo_path = "repos/" + REPO
         if (
-            not path.startswith("repos/" + REPO + "/")
+            (path != repo_path and not path.startswith(repo_path + "/"))
             or ".." in path
             or "\\" in path
             or any(ord(c) < 32 for c in path)
@@ -204,7 +205,7 @@ class IO:
         ):
             raise Stopped("canary_coordinates")
         b = self.modules["github_boundary"]
-        repo = self.gh_json("repos/" + REPO + "/")
+        repo = self.gh_json("repos/" + REPO)
         main = self.gh_json("repos/" + REPO + "/commits/main")
         if main["sha"] != MAIN:
             raise Stopped("main_drift")
@@ -362,7 +363,7 @@ class IO:
         current = self.environment()
         before = self.before_environment
         self.modules["github_boundary"].verify_environment(
-            self.gh_json("repos/" + REPO + "/"),
+            self.gh_json("repos/" + REPO),
             current["environment"],
             current["branches"],
         )
@@ -403,7 +404,7 @@ class IO:
         current = self.environment()
         before = self.before_environment
         self.modules["github_boundary"].verify_environment(
-            self.gh_json("repos/" + REPO + "/"),
+            self.gh_json("repos/" + REPO),
             current["environment"],
             current["branches"],
         )
