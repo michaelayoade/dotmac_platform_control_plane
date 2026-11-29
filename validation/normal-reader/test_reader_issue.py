@@ -276,6 +276,17 @@ class DeliveryBoundaryTests(unittest.TestCase):
                 & {"GH_DEBUG", "PYTHONPATH", "BASH_ENV", "FORGEJO_BUNDLE_READ_TOKEN"}
             )
 
+    def test_registry_clock_and_status_shape_refuse_before_mint(self):
+        for response in (
+            {"status": 401, "observed_unix": int(time.time()) - 300},
+            {"status": True, "observed_unix": int(time.time())},
+            {"status": 401},
+        ):
+            io = object.__new__(delivery.IO)
+            io.remote = lambda operation, value: json.dumps(response).encode()
+            with self.assertRaises(delivery.Stopped):
+                io.status(None)
+
     def test_packet_interpreter_mismatch_refuses_before_source_import(self):
         packet = {
             "python_binary": "/unapproved/python",

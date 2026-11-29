@@ -15,6 +15,7 @@ import stat
 import ssl
 import sys
 import types
+import time
 
 ROOT = Path("/root/cp-normal-live-20261129-r1")
 RUN = "cp-normal-live-20261129-r1"
@@ -169,7 +170,7 @@ def action(operation, backend):
             response = connection.getresponse()
             status = response.status
             response.close()
-            return {"status": status}
+            return {"status": status, "observed_unix": int(time.time())}
         finally:
             connection.close()
     if operation == "metadata":

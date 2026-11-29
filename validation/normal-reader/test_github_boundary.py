@@ -171,9 +171,26 @@ class CanaryTests(unittest.TestCase):
         proposal = boundary.prepare_canary(REPO)
         self.assertEqual(proposal["workflow_path"], boundary.WORKFLOW)
         self.assertEqual(proposal["base_sha"], boundary.MAIN_SHA)
-        self.assertEqual(proposal["dispatch_body"], {"ref": boundary.CANARY_BRANCH})
+        self.assertEqual(
+            proposal["dispatch_body"],
+            {
+                "ref": boundary.CANARY_BRANCH,
+                "inputs": {
+                    "reviewed_pr": "276",
+                    "reviewed_head": boundary.REVIEWED_HEAD,
+                },
+            },
+        )
         workflow = proposal["workflow"]
         self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn(
+            "      reviewed_pr:\n        required: true\n        type: string\n",
+            workflow,
+        )
+        self.assertIn(
+            "      reviewed_head:\n        required: true\n        type: string\n",
+            workflow,
+        )
         self.assertIn("permissions: {}", workflow)
         self.assertIn("environment: dependency-bundle", workflow)
         self.assertIn("runs-on: ubuntu-24.04", workflow)
@@ -187,7 +204,8 @@ class CanaryTests(unittest.TestCase):
             "checkout",
             "import",
             "acquire",
-            "inputs:",
+            "${{",
+            "inputs.",
         ):
             self.assertNotIn(forbidden, workflow)
 

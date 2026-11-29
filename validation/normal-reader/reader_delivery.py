@@ -324,7 +324,16 @@ class IO:
 
     def status(self, value):
         raw = b"" if value is None else value.encode("ascii")
-        return json.loads(self.remote("status", raw))["status"]
+        response = json.loads(self.remote("status", raw))
+        if (
+            set(response) != {"status", "observed_unix"}
+            or type(response["status"]) is not int
+            or not 100 <= response["status"] <= 599
+            or type(response["observed_unix"]) is not int
+            or abs(response["observed_unix"] - int(time.time())) > 30
+        ):
+            raise Stopped("registry_status_or_clock")
+        return response["status"]
 
     def mint(self, username, name, scope):
         if (username, name, scope) != (

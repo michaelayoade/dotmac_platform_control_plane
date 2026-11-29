@@ -159,6 +159,13 @@ def prepare_canary(repo: Any) -> dict[str, Any]:
     workflow = (
         "name: Environment branch policy denial canary\n"
         "on:\n  workflow_dispatch:\n"
+        "    inputs:\n"
+        "      reviewed_pr:\n"
+        "        required: true\n"
+        "        type: string\n"
+        "      reviewed_head:\n"
+        "        required: true\n"
+        "        type: string\n"
         "permissions: {}\n"
         "jobs:\n  deny-canary:\n"
         "    environment: dependency-bundle\n"
@@ -172,7 +179,10 @@ def prepare_canary(repo: Any) -> dict[str, Any]:
         "branch": CANARY_BRANCH,
         "workflow_path": WORKFLOW,
         "workflow": workflow,
-        "dispatch_body": {"ref": CANARY_BRANCH},
+        "dispatch_body": {
+            "ref": CANARY_BRANCH,
+            "inputs": {"reviewed_pr": "276", "reviewed_head": REVIEWED_HEAD},
+        },
         "approval_required": True,
         "runtime_unknown_formats": "STOP; reconcile read-only before proceeding",
         "denial_phrase_status": "unverified; confirm observed native GitHub phrase before any token",
