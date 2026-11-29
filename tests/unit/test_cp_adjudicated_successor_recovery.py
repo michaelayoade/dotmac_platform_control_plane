@@ -564,3 +564,114 @@ def test_successor_context_is_not_an_r_ancestor_type():
     )
     with pytest.raises(ContractError):
         cp._post_acl_ancestors(object())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected"),
+    [
+        ("spent-claim", "adjudicated_successor_spent_claim_mismatch"),
+        ("evidence-missing", "adjudicated_successor_prefix_mismatch"),
+        ("quiescence", "adjudicated_successor_quiescence_mismatch"),
+        ("inventory", "adjudicated_successor_inventory"),
+        ("nonce-reuse", "adjudicated_successor_reservation_mismatch"),
+        ("present-same", "adjudication_measurement_digest_mismatch"),
+    ],
+)
+def test_crossed_context_fields_refuse_at_the_intended_guard(
+    successor, mutation, expected
+):
+    context, value, *_ = successor
+    if mutation == "spent-claim":
+        crossed = replace(
+            context, predecessor_frontier_claim_digest=digest({"other": "claim"})
+        )
+    elif mutation == "evidence-missing":
+        crossed = replace(
+            context,
+            evidence={k: v for k, v in context.evidence.items() if k != "failure"},
+        )
+    elif mutation == "quiescence":
+        crossed = replace(context, quiescence_digest=digest({"other": "quiescence"}))
+    elif mutation == "inventory":
+        crossed = replace(context, inventory={})
+    elif mutation == "nonce-reuse":
+        crossed = replace(context, host_nonce=context.historical.host_nonce)
+    else:
+        crossed = replace(context, present_measurement=context.measurement)
+    with pytest.raises(ContractError) as refused:
+        cp.verify_adjudicated_successor_frontier(crossed, value)
+    assert refused.value.code == expected
+
+
+def rebased(context, value, **changes):
+    crossed = replace(context, **changes)
+    value = copy.deepcopy(value)
+    value["basis"] = cp.adjudicated_successor_basis(crossed)
+    return crossed, value
+
+
+def test_context_digest_cannot_alias_an_ancestor(successor):
+    context, value, *_ = successor
+    for alias in (
+        context.predecessor.context_digest,
+        context.historical.context_digest,
+        context.historical.predecessor.context_digest,
+        context.original.context_digest,
+    ):
+        crossed, request = rebased(context, value, context_digest=alias)
+        with pytest.raises(ContractError) as refused:
+            cp.verify_adjudicated_successor_frontier(crossed, request)
+        assert refused.value.code == "duplicate_recovery_context"
+
+
+def test_authorization_context_cannot_alias_an_ancestor(successor):
+    context, value, *_ = successor
+    alias = replace(
+        context.historical_authorization,
+        context_digest=context.historical.historical_authorization.context_digest,
+    )
+    crossed, request = rebased(context, value, historical_authorization=alias)
+    with pytest.raises(ContractError) as refused:
+        cp.verify_adjudicated_successor_frontier(crossed, request)
+    assert refused.value.code == "duplicate_authorization_context"
+
+
+def test_run_attempt_pair_cannot_repeat(successor):
+    context, value, *_ = successor
+    crossed = copy.deepcopy(value)
+    crossed["authorization_run_id"] = context.request["authorization_run_id"]
+    crossed["authorization_run_attempt"] = context.request["authorization_run_attempt"]
+    with pytest.raises(ContractError) as refused:
+        cp.verify_adjudicated_successor_frontier(context, crossed)
+    assert refused.value.code == "failed_candidate_authorization_reused"
+
+
+def test_earlier_stores_stay_read_only_through_verification(successor):
+    """The spent claim 64bf1835 and its whole store are only ever read."""
+    context, value, *_ = successor
+    stores = [x.prior_store for x in (context.historical,)]
+    stores += [
+        context.historical.predecessor.prior_store,
+        context.historical.predecessor.predecessor.prior_store,
+        context.original.prior_store,
+    ]
+
+    def state():
+        return {
+            s.root: {
+                p.name: (p.read_bytes(), p.stat().st_mtime_ns)
+                for p in sorted(s.root.iterdir())
+                if p.is_file()
+            }
+            for s in stores
+        }
+
+    before = state()
+    cp.verify_adjudicated_successor_frontier(context, value)
+    claim = claim_for(context, value)
+    key = cp.adjudicated_successor_frontier_key(context)
+    context.prior_store._create(context.prior_store._name(key, "reservation"), claim)
+    cp.verify_adjudicated_successor_frontier(
+        context, value, owned_successor_claim=claim
+    )
+    assert state() == before
