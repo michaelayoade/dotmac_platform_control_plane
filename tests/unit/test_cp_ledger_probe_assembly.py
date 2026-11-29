@@ -7,9 +7,9 @@ every other 404/503 the same app can emit. Only `_runtime` is stubbed.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from importlib.metadata import version
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +24,7 @@ from dotmac_kernel.testing import (
 
 from vendor_cp.assembly import build_spec
 from vendor_cp.deploy_agent import runtime
+from vendor_cp.deploy_agent.contracts import ContractError, read_json
 from vendor_cp.deployment import cp_transition_host as module
 
 KERNEL_ENVELOPE_KEYS = {"code", "message", "details", "request_id"}
@@ -67,11 +68,21 @@ def _get(client, path: str, **headers: str):
 
 
 def _admitted(response) -> bool:
+    # The probe parses with read_json; a parse error means it refuses.
     try:
-        value = json.loads(response.content)
-    except ValueError:
-        value = response.text
+        value = read_json(response.content)
+    except ContractError:
+        return False
     return module._ledger_absent_admitted(response.status_code, value, response.headers)
+
+
+def test_kernel_is_the_pinned_a100_the_target_image_runs():
+    assert version("dotmac-kernel") == "0.1.0a100"
+
+
+def test_test_host_is_the_probes_ready_host():
+    default = module.CpTransitionHostConfig.__dataclass_fields__["ready_host"].default
+    assert settings.platform_root_domain == default
 
 
 def test_empty_ledger_404_is_the_admitted_kernel_envelope(client, monkeypatch):

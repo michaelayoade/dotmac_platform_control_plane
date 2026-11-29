@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import stat
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
+from http.client import parse_headers
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -724,6 +726,37 @@ def test_ledger_absent_predicate_refuses_non_objects_and_missing_headers():
     assert module._ledger_absent_admitted(404, ["x"], _RID_HEADER) is False
     assert module._ledger_absent_admitted(404, None, _RID_HEADER) is False
     assert module._ledger_absent_admitted(404, _kernel_404(), None) is False
+
+
+def test_ledger_probe_admits_the_real_header_object_case_insensitively(
+    host, monkeypatch
+):
+    url = host._ledger_probe_url()
+    # urllib's HTTPError carries an http.client.HTTPMessage, not a dict.
+    headers = parse_headers(io.BytesIO(f"X-Request-ID: {RID}\r\n\r\n".encode()))
+
+    class Response:
+        status = 404
+
+        def __init__(self):
+            self.url = url
+            self.headers = headers
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, limit):
+            return canonical_json(_kernel_404())
+
+    monkeypatch.setattr(
+        module.urllib.request,
+        "build_opener",
+        lambda *a: SimpleNamespace(open=lambda *a, **k: Response()),
+    )
+    host._http(url, expected=(200, 404), ledger=True)
 
 
 def test_ledger_probe_refuses_html_404(host, monkeypatch):
