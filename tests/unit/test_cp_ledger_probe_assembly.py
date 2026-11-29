@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
 from dotmac_kernel import create_app
+from dotmac_kernel.config import settings
+from dotmac_kernel.middleware import tenant as tenant_middleware
 from dotmac_kernel.testing import (
     assembly_test_client,
     create_test_engine,
@@ -24,15 +27,25 @@ from vendor_cp.deploy_agent import runtime
 from vendor_cp.deployment import cp_transition_host as module
 
 KERNEL_ENVELOPE_KEYS = {"code", "message", "details", "request_id"}
-# The only Host CpTransitionHostConfig admits (ready_host is enforced equal).
-READY_HOST = "platform.dotmac.io"
+# The probe sends the platform root host (CpTransitionHostConfig pins
+# "platform.dotmac.io", the production root domain); the surface exists only on
+# that host, so the test reads it from configuration as the console tests do.
+READY_HOST = settings.platform_root_domain
 
 
 @pytest.fixture
-def client() -> Iterator[object]:
+def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[object]:
     engine = create_test_engine()
     try:
         with isolated_session(engine) as session:
+
+            @contextmanager
+            def _resolver() -> Iterator[object]:
+                yield session
+
+            # The tenant middleware resolves the host through its own engine;
+            # point it at the isolated session (no database is reachable here).
+            monkeypatch.setattr(tenant_middleware, "resolver_session", _resolver)
             app = create_app(build_spec())
             with assembly_test_client(app, session=session) as test_client:
                 yield test_client
@@ -49,9 +62,8 @@ def _probe_path() -> str:
 
 
 def _get(client, path: str, **headers: str):
-    # The probe sends the readiness Host and no Accept header.
-    headers = {"Host": READY_HOST, **headers}
-    return client.get(path, headers=headers)
+    # The probe sends no Accept header; only the negative HTML case adds one.
+    return client.get(f"http://{READY_HOST}{path}", headers=headers)
 
 
 def _admitted(response) -> bool:
