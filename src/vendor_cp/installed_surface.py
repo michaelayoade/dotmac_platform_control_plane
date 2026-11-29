@@ -239,16 +239,16 @@ BASELINE: Final[dict[tuple[str, str], tuple[str, ...]]] = {
     ("python_scripts", ".github/workflows/ci.yml"): (
         "python scripts/check_d16_bundle_junit.py",
         "python scripts/kernel_floor.py",
-        "python3 scripts/warm_reviewed_private_artifacts.py",
+        "python3 scripts/normal_private_inputs.py",
     ),
     ("python_scripts", ".github/workflows/gate0-sshd-conformance.yml"): (
-        "python3 scripts/warm_reviewed_private_artifacts.py",
+        "python3 scripts/normal_private_inputs.py",
     ),
     ("python_scripts", ".github/workflows/rehearsal-issuer-harness.yml"): (
-        "python3 scripts/warm_reviewed_private_artifacts.py",
+        "python3 scripts/normal_private_inputs.py",
     ),
     ("python_scripts", ".github/workflows/private-artifact-produce.yml"): (
-        "python3 -B scripts/warm_reviewed_private_artifacts.py",
+        "python3 -B scripts/normal_private_producer.py",
     ),
     ("python_scripts", ".github/workflows/kernel-lock.yml"): (
         "python scripts/kernel_lock.py",
@@ -298,10 +298,10 @@ BASELINE: Final[dict[tuple[str, str], tuple[str, ...]]] = {
 #: cannot say what would remove it is an exemption nobody will remove.
 BASELINE_REASONS: Final[dict[str, str]] = {
     ".github/workflows/ci.yml": (
-        "Finite operator-bootstrap admission runs before dependencies are "
+        "Private-input admission runs before dependencies are "
         "installed and checks this hosted checkout and its actual input pair. "
         "It is CI input plumbing, not a production operator command; this "
-        "invocation retires with the finite bootstrap input path. "
+        "invocation retires when input admission ships as trusted CI tooling. "
         "The D16 bundle gate checks pytest's JUnit result from this same hosted "
         "checkout so an optional Foundation import cannot turn four required "
         "cases into a green skip. Its script-path invocation retires when that "
@@ -323,15 +323,15 @@ BASELINE_REASONS: Final[dict[str, str]] = {
         "need it read it from installed metadata.)"
     ),
     ".github/workflows/gate0-sshd-conformance.yml": (
-        "Finite bootstrap input admission precedes dependency installation on "
+        "Private-input admission precedes dependency installation on "
         "the disposable CI runner. The conformance worker still runs the "
         "installed application wheel outside the checkout. This admission "
-        "invocation retires with the finite bootstrap input path."
+        "invocation retires when input admission ships as trusted CI tooling."
     ),
     ".github/workflows/rehearsal-issuer-harness.yml": (
-        "Finite bootstrap admission precedes copying the three independently "
+        "Private-input admission precedes copying the three independently "
         "hash-checked wheels into the isolated harness. No production operator "
-        "executes this source path. Retires with the finite bootstrap input path."
+        "executes this source path. Retires when admission ships as trusted CI tooling."
     ),
     ".github/workflows/private-artifact-produce.yml": (
         "The inactive main-only producer binds reviewed candidate inputs as "

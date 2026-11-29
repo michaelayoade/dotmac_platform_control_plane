@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   check:
@@ -23,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CI_BOOTSTRAP_APPROVED_HEAD: ${{ vars.CI_BOOTSTRAP_APPROVED_HEAD }}
+      CP_PRIVATE_INPUTS_PROFILE: ${{ vars.CP_PRIVATE_INPUTS_PROFILE }}
       POETRY_VIRTUALENVS_IN_PROJECT: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,12 +35,14 @@ jobs:
         with:
           python-version: "3.12"
       - uses: ./.github/actions/setup-poetry
-      # Admission binds the public bundle to the approved source and event.
-      # Missing approval, expired inputs or a changed member fails this job.
-      - name: Fetch and admit reviewed CI bootstrap inputs
-        run: python3 scripts/warm_reviewed_private_artifacts.py bootstrap-fetch --out "$RUNNER_TEMP/cp-ci-inputs"
+      # Admission binds the selected producer bundle or finite bootstrap to this source.
+      # A configured normal profile never falls back; missing or changed inputs fail.
+      - name: Fetch and admit reviewed private CI inputs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/normal_private_inputs.py fetch --out "$RUNNER_TEMP/cp-ci-inputs"
       - name: Install all normal Poetry groups from admitted inputs
-        run: '"$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/warm_reviewed_private_artifacts.py bootstrap-install --inputs "$RUNNER_TEMP/cp-ci-inputs"'
+        run: '"$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/normal_private_inputs.py install --inputs "$RUNNER_TEMP/cp-ci-inputs"'
       - name: Lint
         run: poetry run ruff check .
       - name: Format check
@@ -82,6 +86,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CI_BOOTSTRAP_APPROVED_HEAD: ${{ vars.CI_BOOTSTRAP_APPROVED_HEAD }}
+      CP_PRIVATE_INPUTS_PROFILE: ${{ vars.CP_PRIVATE_INPUTS_PROFILE }}
       POETRY_VIRTUALENVS_IN_PROJECT: "true"
       COMPOSE_PROJECT_NAME: cp-postgres-${{ github.run_id }}-${{ github.run_attempt }}
       TEST_DB_PORT: "5439"
@@ -107,12 +112,14 @@ jobs:
         with:
           python-version: "3.12"
       - uses: ./.github/actions/setup-poetry
-      # Admission binds the public bundle to the approved source and event.
-      # Missing approval, expired inputs or a changed member fails this job.
-      - name: Fetch and admit reviewed CI bootstrap inputs
-        run: python3 scripts/warm_reviewed_private_artifacts.py bootstrap-fetch --out "$RUNNER_TEMP/cp-ci-inputs"
+      # Admission binds the selected producer bundle or finite bootstrap to this source.
+      # A configured normal profile never falls back; missing or changed inputs fail.
+      - name: Fetch and admit reviewed private CI inputs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/normal_private_inputs.py fetch --out "$RUNNER_TEMP/cp-ci-inputs"
       - name: Install all normal Poetry groups from admitted inputs
-        run: '"$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/warm_reviewed_private_artifacts.py bootstrap-install --inputs "$RUNNER_TEMP/cp-ci-inputs"'
+        run: '"$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/normal_private_inputs.py install --inputs "$RUNNER_TEMP/cp-ci-inputs"'
       - name: Install and verify native PostgreSQL 16 tools
         run: |
           set -euo pipefail
@@ -196,6 +203,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CI_BOOTSTRAP_APPROVED_HEAD: ${{ vars.CI_BOOTSTRAP_APPROVED_HEAD }}
+      CP_PRIVATE_INPUTS_PROFILE: ${{ vars.CP_PRIVATE_INPUTS_PROFILE }}
       POETRY_VIRTUALENVS_IN_PROJECT: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -206,12 +214,14 @@ jobs:
         with:
           python-version: "3.12"
       - uses: ./.github/actions/setup-poetry
-      # Admission binds the public bundle to the approved source and event.
-      # Missing approval, expired inputs or a changed member fails this job.
-      - name: Fetch and admit reviewed CI bootstrap inputs
-        run: python3 scripts/warm_reviewed_private_artifacts.py bootstrap-fetch --out "$RUNNER_TEMP/cp-ci-inputs"
+      # Admission binds the selected producer bundle or finite bootstrap to this source.
+      # A configured normal profile never falls back; missing or changed inputs fail.
+      - name: Fetch and admit reviewed private CI inputs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/normal_private_inputs.py fetch --out "$RUNNER_TEMP/cp-ci-inputs"
       - name: Install all normal Poetry groups from admitted inputs
-        run: '"$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/warm_reviewed_private_artifacts.py bootstrap-install --inputs "$RUNNER_TEMP/cp-ci-inputs"'
+        run: '"$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/normal_private_inputs.py install --inputs "$RUNNER_TEMP/cp-ci-inputs"'
       # One step, deliberately. The pin, the version below it and the module
       # names the failure must carry are three facts that have to describe the
       # same run; passing them between steps through the environment is how two
@@ -346,14 +356,17 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CI_BOOTSTRAP_APPROVED_HEAD: ${{ vars.CI_BOOTSTRAP_APPROVED_HEAD }}
+      CP_PRIVATE_INPUTS_PROFILE: ${{ vars.CP_PRIVATE_INPUTS_PROFILE }}
       POETRY_VIRTUALENVS_IN_PROJECT: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Fetch and admit reviewed CI bootstrap inputs
-        run: python3 scripts/warm_reviewed_private_artifacts.py bootstrap-fetch --out "$RUNNER_TEMP/cp-ci-inputs"
+      - name: Fetch and admit reviewed private CI inputs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/normal_private_inputs.py fetch --out "$RUNNER_TEMP/cp-ci-inputs"
       - name: Build the production runtime without publishing
         run: |
           set -euo pipefail
@@ -514,7 +527,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Retain bootstrap and historical build provenance
+      - name: Retain private-input and historical build provenance
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -522,6 +535,7 @@ jobs:
           path: |
             native-source-build-inputs.json
             ${{ runner.temp }}/cp-ci-inputs/bootstrap-origin.json
+            ${{ runner.temp }}/cp-ci-inputs/normal-origin.json
           if-no-files-found: warn
           retention-days: 14
 

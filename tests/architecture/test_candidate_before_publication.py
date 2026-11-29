@@ -1267,7 +1267,7 @@ def test_native_harness_keeps_candidate_and_fixture_boundaries():
     assert "CP_BOOTSTRAP_INPUTS" in builder
     assert '--build-context "cp_private=$CP_BOOTSTRAP_INPUTS"' in builder
     assert "from=cp_private,target=/run/cp-private,readonly" in builder
-    assert "bootstrap-install --inputs /run/cp-private --only-main" in builder
+    assert "install --inputs /run/cp-private --only-main" in builder
     assert (
         '"original_dockerfile_sha256": hashlib.sha256(original).hexdigest()' in builder
     )

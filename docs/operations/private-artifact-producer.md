@@ -1,54 +1,62 @@
-# Reviewed private artifact producer — source draft
+# Reviewed private artifact producer — normal-input source preparation
 
-The finite operator-input CI bootstrap is described separately in
-`ci-bootstrap.md`. It does not activate this producer or satisfy its workflow/run
-provenance admission.
+The finite operator route is live and its merge/main-CI evidence is recorded in
+`ci-bootstrap.md`. Normal producer activation is still held. Source tests cannot
+prove GitHub environment restrictions, token custody or a live registry request.
 
-`private-artifact-produce.yml` is a source-only draft, not activation authority.
-No dispatch or acquisition profile is approved. Hosted test acceptance remains
-held on qualified bootstrap; no local tests, package installation or acquisition
-qualifies this source. The fleet token identity/capability map, reachability
-repair, protected environment configuration, alternate-ref refusal evidence and
-remaining secret-free consumers remain open. Existing workflows, repository
-secrets, environments, production and stores are unchanged by this draft.
+`private-artifact-produce.yml` is a main-only dispatch with the literal
+`dependency-bundle` environment. That environment must enforce the selected
+branch **main only**, required review and self-review policy as supported, before
+credential delivery. A workflow guard is defence in depth: a branch supplies its
+own dispatch workflow bytes, so source checks alone cannot protect a token.
+No repository/organization token fallback is allowed. The dedicated account is
+`cp-bundle-reader`; a bounded prior read/revoke proof exists, but it grants no
+standing-token or new dispatch authority.
 
-The only new workflow is a main-only `workflow_dispatch` producer using the literal
-`dependency-bundle` environment. Its Forgejo credential is exclusively
-`FORGEJO_BUNDLE_READ_TOKEN` in the acquisition step; there is no repository-secret
-fallback. The environment must separately enforce a main-only branch policy
-before activation. Workflow guards and SHA pins do not provide that boundary.
+Trusted CP main imports the Workspace binder at immutable revision
+`baa69b8291d77897553694c359bd8bb9906915ea` after checking its exact source hash.
+The binder reads only the reviewed PR's manifest/lock as API data and confirms
+the head before and after retrieval. Candidate code, build backends and package
+installation never run in the credentialed job. The fixed historical checkout
+`348c31315efaaca9ea23ea7c025d137a3afaad74` supplies only its verified pair as data.
 
-The adapter executes trusted CP main tooling and imports Workspace's binder from
-`michaelayoade/dotmac_workspace` at
-`baa69b8291d77897553694c359bd8bb9906915ea`, checking the exact helper source hash
-before import. It reuses that helper's dispatch admission, fixed-ref GitHub blob
-binding and before/after PR head confirmation; it adds no API transport. Only
-`pyproject.toml` and `poetry.lock` are read from the reviewed candidate as data.
-No candidate checkout, build backend, resolver, package import or install runs.
-
-This baseline accepts the actual protected-base manifest digest
+The current normal-input profile admits only the existing a17 manifest
 `57eb78949f1b652614ba0670a09a9d6814d4149d2f61c4e403d1a6b50d3d9e78`
-or the explicitly reviewed combined-candidate manifest digest
-`22311a7d1927cac7c4ebdef1490a977063c1fed616dedc6672a500c2b61c280c`,
-each paired only with lock digest
+and historical manifest
+`06f21ab12967c387af5f9792530cfc66c7b590cfeedd75ff6e1450dcfd7f75db`,
+each with lock
 `92a147efe3c1cd5c7997d2eb5e982342b40ac3e0e604e1d4837829f8fc0a9301`.
-Both must describe the same seven fixed private package pins and fourteen unique
-wheel/sdist identities and hashes. This is not a general dependency upgrade path;
-an a18 candidate requires a separate qualified artifact decision.
+Seven fixed private versions and fourteen wheel/sdist identities remain closed.
+The existing transfer owner freshly acquires those files and the separately
+reviewed a99 wheel/sdist pair. The existing kernel-floor owner derives a99 from
+both full fresh kernel pages; unexpected index movement refuses.
 
-`kernel_lock.acquire` owns transfer and the existing `files/`, `simple/`,
-`pages/`, `digests.json` layout. Its optional exact-set path rejects duplicate
-index entries, changed hashes, missing/extra files and replacement bytes. Sdists
-remain opaque data. The credential lives in a temporary private HOME's mode-0600
-netrc, never argv; curl subprocesses do not inherit the credential variable.
-Every bundle file, including downloaded pages and binary artifacts, is scanned
-for the owner's known credential encodings before the upload step can run.
-That scan checks raw bytes, not archive contents or every possible encoding, and
-is defence in depth rather than proof of credential absence. A nonsecret receipt
-binds repository, reviewed PR/head, tooling revision/hash, actual pair hashes,
-trusted main revision and run/attempt. The actual `GITHUB_WORKFLOW_REF` must
-name this exact producer path at `refs/heads/main`, and `GITHUB_WORKFLOW_SHA`
-must equal the trusted checkout's `GITHUB_SHA`. The receipt also carries that
-workflow ref/revision and the SHA256 of the workflow file read from the trusted
-CP checkout. Retention is fourteen days; no consumer
-cutover, cache protocol or new envelope protocol is introduced.
+The uploaded artifact contains `normal-inputs.json` and exactly 27 data files:
+sixteen archives, seven unfiltered upstream pages and the two dependency pairs.
+The manifest binds every size/hash and the existing receipt's repository,
+reviewed PR/head, binder revision/hash, trusted main SHA, workflow ref/SHA/file
+hash, manifest/lock hashes, run ID and attempt. Raw pages are freshly acquired
+and hashed; old bootstrap bytes never acquire normal producer provenance.
+
+The registry token arrives only in the acquisition step. A temporary mode-0700
+HOME and mode-0600 netrc use the explicit reader identity; curl inherits no token
+variable. Cleanup restores the prior HOME. The existing scanner receives that
+same identity so raw, percent, token-base64 and Basic-auth encodings agree with
+actual authentication. It scans every final bundle file before upload. This is
+partial defence in depth: it does not inspect compressed archive contents or
+all possible encodings. Sdists remain opaque data and are never executed.
+
+Consumers independently query GitHub for the selected successful main dispatch,
+exact attempt, workflow/repository identities and artifact expiry, digest and
+size. An external operator profile pins producer SHA and workflow hash. Receipt
+self-consistency alone is insufficient. Download strips authorization at the
+validated artifact-storage redirect; bounded extraction refuses duplicates,
+unsafe names/types, unexpected files and changed bytes. The actual consumer
+checkout must match the reviewed head/event relationship before extraction.
+
+Source acceptance requires negative metadata/archive/identity/credential tests,
+shared-installer restoration checks and every ordinary hosted gate. Live
+activation then requires a reviewed packet for the main-restricted environment,
+dedicated credential custody, alternate-ref refusal, one producer dispatch and
+all six admitted consumers. Publication remains unconditionally held. Retire
+the finite route only after that evidence; separately admit and requalify a18.

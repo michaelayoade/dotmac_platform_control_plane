@@ -17,12 +17,14 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   rehearsal-issuer-harness:
     runs-on: ubuntu-latest
     env:
       CI_BOOTSTRAP_APPROVED_HEAD: ${{ vars.CI_BOOTSTRAP_APPROVED_HEAD }}
+      CP_PRIVATE_INPUTS_PROFILE: ${{ vars.CP_PRIVATE_INPUTS_PROFILE }}
       TEST_DB_PORT: "5439"
       TEST_DB_NAME: vendor_cp_test
     steps:
@@ -34,8 +36,10 @@ jobs:
         with:
           python-version: "3.12"
       - uses: ./.github/actions/setup-poetry
-      - name: Fetch and admit reviewed CI bootstrap inputs
-        run: python3 scripts/warm_reviewed_private_artifacts.py bootstrap-fetch --out "$RUNNER_TEMP/cp-ci-inputs"
+      - name: Fetch and admit reviewed private CI inputs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/normal_private_inputs.py fetch --out "$RUNNER_TEMP/cp-ci-inputs"
 
       # `docker-compose.test.yml` already mounts `init-roles.sh` -- the real
       # production role initializer -- so by the time this returns, all five

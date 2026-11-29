@@ -46,6 +46,7 @@ MANIFEST_SHA256S = frozenset(
     }
 )
 LOCK_SHA256 = "92a147efe3c1cd5c7997d2eb5e982342b40ac3e0e604e1d4837829f8fc0a9301"
+READER_USERNAME = "cp-bundle-reader"
 PRIVATE = {
     "dotmac-approvals": "0.1.0a8",
     "dotmac-commercial-agreements": "0.1.0a4",
@@ -371,6 +372,33 @@ def bind(tooling: Path, snapshot: Path, pr: str, head: str) -> None:
     (snapshot / "binding.json").write_text(json.dumps(receipt, sort_keys=True) + "\n")
 
 
+@contextmanager
+def private_reader(credential: str):
+    """One temporary cp-bundle-reader netrc; callers pop the token before curl."""
+    if not credential or any(
+        char.isspace() or char in '\\"' or ord(char) < 32 for char in credential
+    ):
+        raise owner.Refusal("credential cannot be represented safely in netrc")
+    original_home = os.environ.get("HOME")
+    try:
+        with tempfile.TemporaryDirectory(prefix="cp-private-home-") as private_home:
+            os.chmod(private_home, 0o700)
+            netrc = Path(private_home) / ".netrc"
+            with netrc.open("x", encoding="utf-8") as stream:
+                os.chmod(netrc, 0o600)
+                stream.write(
+                    f"machine registry.dotmac.io login {READER_USERNAME} "
+                    f"password {credential}\n"
+                )
+            os.environ["HOME"] = private_home
+            yield
+    finally:
+        if original_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = original_home
+
+
 def acquire(snapshot: Path, out: Path, pr: str, head: str) -> None:
     if (
         re.fullmatch(r"[1-9][0-9]{0,6}", pr) is None
@@ -397,38 +425,14 @@ def acquire(snapshot: Path, out: Path, pr: str, head: str) -> None:
     if receipt != expected:
         raise owner.Refusal("snapshot binding changed")
     credential = os.environ.pop("FORGEJO_BUNDLE_READ_TOKEN", "")
-    if not credential or any(
-        char.isspace() or char in '\\"' or ord(char) < 32 for char in credential
-    ):
-        raise owner.Refusal("credential cannot be represented safely in netrc")
-    original_home = os.environ.get("HOME")
-    try:
-        with tempfile.TemporaryDirectory(prefix="cp-private-home-") as private_home:
-            os.chmod(private_home, 0o700)
-            netrc = Path(private_home) / ".netrc"
-            with netrc.open("x", encoding="utf-8") as stream:
-                os.chmod(netrc, 0o600)
-                stream.write(
-                    f"machine registry.dotmac.io login {owner.INDEX_USERNAME} "
-                    f"password {credential}\n"
-                )
-            os.environ["HOME"] = private_home
-            owner.acquire(plan, out, expected_artifacts=artifacts)
-            (out / "binding.json").write_text(
-                json.dumps(receipt, sort_keys=True) + "\n"
-            )
-            paths = [path for path in out.rglob("*") if path.is_file()]
-            if any(path.is_symlink() for path in out.rglob("*")):
-                raise owner.Refusal("bundle contains a symlink")
-            if owner.credential_sightings(paths, credential):
-                raise owner.Refusal(
-                    "credential encoding found in bundle; upload refused"
-                )
-    finally:
-        if original_home is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = original_home
+    with private_reader(credential):
+        owner.acquire(plan, out, expected_artifacts=artifacts)
+        (out / "binding.json").write_text(json.dumps(receipt, sort_keys=True) + "\n")
+        paths = [path for path in out.rglob("*") if path.is_file()]
+        if any(path.is_symlink() for path in out.rglob("*")):
+            raise owner.Refusal("bundle contains a symlink")
+        if owner.credential_sightings(paths, credential, username=READER_USERNAME):
+            raise owner.Refusal("credential encoding found in bundle; upload refused")
 
 
 def _bootstrap_require(condition: bool, message: str) -> None:
@@ -866,6 +870,23 @@ def bootstrap_environment(ambient: Any, private: Path) -> dict[str, str]:
 def bootstrap_install(inputs: Path, only_main: bool = False) -> None:
     bootstrap_verify_inputs(inputs)
     bootstrap_window()
+    shared_install(
+        inputs,
+        only_main,
+        verify_inputs=bootstrap_verify_inputs,
+        origin="FINITE_PUBLIC_OPERATOR_BOOTSTRAP",
+    )
+
+
+def shared_install(
+    inputs: Path, only_main: bool = False, *, verify_inputs: Any, origin: str
+) -> None:
+    """Install an already admitted fixed baseline; provenance stays caller-owned."""
+    _bootstrap_require(
+        origin in {"FINITE_PUBLIC_OPERATOR_BOOTSTRAP", "PROTECTED_MAIN_PRIVATE_INPUTS"},
+        "input provenance is not supported",
+    )
+    verify_inputs(inputs)
     from importlib.metadata import version
 
     _bootstrap_require(version("poetry") == "2.4.1", "Poetry-own Python 2.4.1 required")
@@ -952,7 +973,7 @@ def bootstrap_install(inputs: Path, only_main: bool = False) -> None:
                     and tomllib.loads(lock.read_text()) == expected_lock,
                     "install changed temporary pair",
                 )
-                bootstrap_verify_inputs(inputs)
+                verify_inputs(inputs)
         finally:
             server.shutdown()
             server.server_close()
@@ -960,8 +981,8 @@ def bootstrap_install(inputs: Path, only_main: bool = False) -> None:
     print(
         json.dumps(
             {
-                "origin": "FINITE_PUBLIC_OPERATOR_BOOTSTRAP",
-                "normal_producer_admission": False,
+                "origin": origin,
+                "normal_producer_admission": origin == "PROTECTED_MAIN_PRIVATE_INPUTS",
                 "pair_restored": True,
                 "published": False,
             },

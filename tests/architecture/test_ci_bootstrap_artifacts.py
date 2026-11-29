@@ -449,6 +449,13 @@ def test_installer_dispatch_keeps_private_sdists_opaque() -> None:
     )
     text = ast.get_source_segment(source, install)
     assert "bootstrap_verify_inputs(inputs)" in text
+    assert "shared_install(" in text
+    install = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "shared_install"
+    )
+    text = ast.get_source_segment(source, install)
     assert 'POETRY_INSTALLER_ONLY_BINARY=":all:"' in source
     assert 'POETRY_INSTALLER_RE_RESOLVE="false"' in source
     command = next(

@@ -38,10 +38,10 @@ old = (
     '    poetry install --only main --no-root --no-interaction --no-ansi'
 )
 new = (
-    'COPY scripts/kernel_lock.py scripts/warm_reviewed_private_artifacts.py /tmp/cp-bootstrap-tools/\n'
+    'COPY scripts/kernel_lock.py scripts/warm_reviewed_private_artifacts.py scripts/normal_private_inputs.py /tmp/cp-bootstrap-tools/\n'
     'RUN --mount=type=bind,from=cp_private,target=/run/cp-private,readonly \\\n'
-    '    /opt/poetry/bin/python /tmp/cp-bootstrap-tools/warm_reviewed_private_artifacts.py \\\n'
-    '        bootstrap-install --inputs /run/cp-private --only-main \\\n'
+    '    /opt/poetry/bin/python /tmp/cp-bootstrap-tools/normal_private_inputs.py \\\n'
+    '        install --inputs /run/cp-private --only-main \\\n'
     '    && rm -rf /tmp/cp-bootstrap-tools'
 )
 text = original.decode()
@@ -50,7 +50,7 @@ if text.count(old) != 1:
 overlay = text.replace(old, new).encode()
 dockerfile.write_bytes(overlay)
 tools = {}
-for name in ("kernel_lock.py", "warm_reviewed_private_artifacts.py"):
+for name in ("kernel_lock.py", "warm_reviewed_private_artifacts.py", "normal_private_inputs.py"):
     source = caller / "scripts" / name
     target = build / "scripts" / name
     target.parent.mkdir(parents=True, exist_ok=True)

@@ -246,9 +246,9 @@ def test_workflow_orders_admission_binding_scan_upload() -> None:
     assert "git diff --exit-code" in workflow
     assert "git ls-files --others --exclude-standard" in workflow
     assert producer.TOOLING_REVISION in workflow
-    bind_pos = workflow.index("private_artifacts.py bind")
+    bind_pos = workflow.index("normal_private_producer.py bind")
     credential_pos = workflow.index("FORGEJO_BUNDLE_READ_TOKEN:")
-    scan_pos = workflow.index("private_artifacts.py acquire")
+    scan_pos = workflow.index("normal_private_producer.py acquire")
     upload_pos = workflow.index("uses: actions/upload-artifact")
     assert bind_pos < credential_pos < scan_pos < upload_pos
     assert workflow.count("secrets.") == 1
@@ -260,7 +260,9 @@ def test_workflow_orders_admission_binding_scan_upload() -> None:
         "success()",
         "actions/cache",
         "pip install",
-        "poetry",
+        "poetry install",
+        "poetry lock",
+        "poetry run",
         "inputs.ref",
         "work/scripts",
     ):
@@ -304,7 +306,10 @@ def test_workflow_has_no_candidate_checkout_or_package_execution() -> None:
         "exec(compile(payload"
     )
     assert "owner.acquire(plan, out, expected_artifacts=artifacts)" in source
-    assert "owner.credential_sightings(paths, credential)" in source
+    assert (
+        "owner.credential_sightings(paths, credential, username=READER_USERNAME)"
+        in source
+    )
     assert 'os.environ.pop("FORGEJO_BUNDLE_READ_TOKEN"' in source
     # Only the separate, explicitly dispatched bootstrap commands may install.
     # The credential-bearing binder/acquirer and their admission helpers stay
