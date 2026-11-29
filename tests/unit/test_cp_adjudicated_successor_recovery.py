@@ -61,9 +61,42 @@ def bump_heartbeat(measurement, amount=5):
     return present
 
 
-@pytest.fixture
-def successor(adjudicated, trust, monkeypatch):
+def build_successor(adjudicated, trust, monkeypatch, *, revision=None):
+    """Materialize a failed adjudicated attempt and the successor request.
+
+    With `revision` the failed attempt is signed by a distinct workflow revision,
+    so its store is derived at a path distinct from every earlier generation and
+    the real derivation (no monkeypatch of it) is exercised end to end.
+    """
     predecessor, prior, now, verifier, path = adjudicated
+    _, _, _, cert, files = trust
+    original_verifier = verifier
+    original_revision = cert["buildSignerDigest"]
+    if revision is not None:
+        proof_path = verifier.policy.environment_protection_proof.with_name(
+            "protection-distinct.json"
+        )
+        proof_bytes = canonical_json(
+            {
+                **cp.read_json(files[verifier.policy.environment_protection_proof]),
+                "workflow_revision": revision,
+            }
+        )
+        files[proof_path] = proof_bytes
+        verifier = cp.GhAttestationVerifier(
+            replace(
+                verifier.policy,
+                workflow_revision=revision,
+                environment_protection_proof=proof_path,
+                environment_protection_digest=cp.raw_digest(proof_bytes),
+            )
+        )
+        prior = copy.deepcopy(prior)
+        prior["operator_revision"] = revision
+        prior["plan_digest"] = cp.transition_plan_digest(prior)
+        for key in ("buildSignerDigest", "sourceRepositoryDigest", "buildConfigDigest"):
+            cert[key] = revision
+        sign(prior, trust, path)
     fresh = fresh_store(predecessor.historical.original, "adjudicated-failed")
     historical = cp.HistoricalCommittedAuthorization(
         verifier.policy,
@@ -89,15 +122,23 @@ def successor(adjudicated, trust, monkeypatch):
             context=predecessor,
             clock=lambda: now,
         )
+    for key in ("buildSignerDigest", "sourceRepositoryDigest", "buildConfigDigest"):
+        cert[key] = original_revision
     proof = replace(predecessor.historical.proof, fence_id=host.nonce)
     fresh.put(canonical_json(proof.to_document()))
-    # The real derivation needs a distinct operator revision per generation; the
-    # synthetic fixture shares one, so the store location is pinned here and the
-    # derivation itself is exercised directly below.
-    canonical = predecessor.historical.prior_store.root.parent / "successor-store"
+    if revision is None:
+        # The synthetic fixture shares one operator revision, so the store location
+        # is pinned here; the derivation itself is exercised below and by the
+        # distinct-revision fixture.
+        canonical = predecessor.historical.prior_store.root.parent / "successor-store"
+        monkeypatch.setattr(
+            cp, "_adjudicated_successor_store_path", lambda _r: canonical
+        )
+    else:
+        canonical = cp._adjudicated_successor_store_path(prior)
+        canonical.parent.mkdir(parents=True)
     fresh.root.rename(canonical)
     fresh.root = canonical
-    monkeypatch.setattr(cp, "_adjudicated_successor_store_path", lambda _r: canonical)
     evidence = {}
     for item in fresh.root.glob("*.evidence.json"):
         document = json.loads(item.read_bytes())
@@ -135,7 +176,7 @@ def successor(adjudicated, trust, monkeypatch):
         present_measurement=present,
         context_digest=digest({"successor": "context"}),
     )
-    value = copy.deepcopy(prior)
+    value = copy.deepcopy(adjudicated[1])
     value.update(
         schema="dotmac.cp_adjudicated_successor_request/1",
         authorization_run_id=902,
@@ -144,7 +185,17 @@ def successor(adjudicated, trust, monkeypatch):
     )
     value["plan_digest"] = cp.transition_plan_digest(value)
     sign(value, trust, path)
-    return context, value, now, verifier, path
+    return context, value, now, original_verifier, path
+
+
+@pytest.fixture
+def successor(adjudicated, trust, monkeypatch):
+    return build_successor(adjudicated, trust, monkeypatch)
+
+
+@pytest.fixture
+def successor_distinct(adjudicated, trust, monkeypatch):
+    return build_successor(adjudicated, trust, monkeypatch, revision="d" * 40)
 
 
 def claim_for(context, value, nonce="a" * 64):

@@ -67,10 +67,13 @@ from vendor_cp.deployment.cp_catalogue import (
 )
 from vendor_cp.deployment.cp_transition import (
     AdjudicatedPostAclRecoveryContext,
+    AdjudicatedSuccessorBasisV1,
+    AdjudicatedSuccessorRecoveryContext,
     ArtifactStore,
     CandidateMeasurementV1,
     CommittedMigrationContext,
     CpAdjudicatedPostAclRequestV1,
+    CpAdjudicatedSuccessorRequestV1,
     CpCommittedMigrationRequestV1,
     CpFailedCandidateRequestV1,
     CpFailedCandidateRequestV2,
@@ -89,6 +92,8 @@ from vendor_cp.deployment.cp_transition import (
     _protected,
     _protected_executable_digest,
     _read_protected,
+    _validate_adjudicated_successor_inspection,
+    adjudicated_successor_basis,
     raw_digest,
     request_digest,
     verify_any_receipt,
@@ -352,7 +357,10 @@ class _CommittedContextArguments(TypedDict, total=False):
 
 class _FailedReceiptArguments(TypedDict, total=False):
     post_acl_contexts: Mapping[
-        str, PostAclRecoveryContext | AdjudicatedPostAclRecoveryContext
+        str,
+        PostAclRecoveryContext
+        | AdjudicatedPostAclRecoveryContext
+        | AdjudicatedSuccessorRecoveryContext,
     ]
     failed_candidate_context: FailedCandidateContext | FailedCandidateContextV2
     failed_candidate_contexts: Mapping[
@@ -707,9 +715,13 @@ class ExistingCpTransitionHost:
         | None = None,
         post_acl_recovery_context: PostAclRecoveryContext
         | AdjudicatedPostAclRecoveryContext
+        | AdjudicatedSuccessorRecoveryContext
         | None = None,
         post_acl_contexts: Mapping[
-            str, PostAclRecoveryContext | AdjudicatedPostAclRecoveryContext
+            str,
+            PostAclRecoveryContext
+            | AdjudicatedPostAclRecoveryContext
+            | AdjudicatedSuccessorRecoveryContext,
         ]
         | None = None,
     ) -> None:
@@ -763,7 +775,13 @@ class ExistingCpTransitionHost:
             )
             self._committed_contexts[key] = committed_context
         post_acl_proof: transition_fence.FenceProof | None = None
-        if isinstance(post_acl_recovery_context, AdjudicatedPostAclRecoveryContext):
+        if isinstance(post_acl_recovery_context, AdjudicatedSuccessorRecoveryContext):
+            require(
+                type(post_acl_recovery_context) is AdjudicatedSuccessorRecoveryContext,
+                "adjudicated_successor_context_required",
+            )
+            post_acl_proof = post_acl_recovery_context.proof
+        elif isinstance(post_acl_recovery_context, AdjudicatedPostAclRecoveryContext):
             require(
                 type(post_acl_recovery_context) is AdjudicatedPostAclRecoveryContext,
                 "adjudicated_post_acl_context_required",
@@ -980,6 +998,25 @@ class ExistingCpTransitionHost:
             self._post_acl_binding(
                 cast(CpPostAclRecoveryRequestV1, request),
                 self._post_acl_recovery_context,
+            )
+        elif request.get("schema") == "dotmac.cp_adjudicated_successor_request/1":
+            require(
+                type(self._post_acl_recovery_context)
+                is AdjudicatedSuccessorRecoveryContext,
+                "adjudicated_successor_context_required",
+            )
+            assert isinstance(  # noqa: S101
+                self._post_acl_recovery_context, AdjudicatedSuccessorRecoveryContext
+            )
+            self._adjudicated_successor_binding(
+                cast(CpAdjudicatedSuccessorRequestV1, request),
+                self._post_acl_recovery_context,
+            )
+        else:
+            # Closed set: an unknown schema is refused, never silently bound.
+            require(
+                request.get("schema") == "dotmac.cp_transition_request/1",
+                "host_request_schema_unsupported",
             )
         require(self._request == request, "host_request_mismatch")
         if self._nonce is None:
@@ -1494,9 +1531,11 @@ class ExistingCpTransitionHost:
 
     def _post_acl_common_binding(
         self,
-        request: CpPostAclRecoveryRequestV1 | CpAdjudicatedPostAclRequestV1,
-        context: PostAclRecoveryContext,
-        basis: PostAclRecoveryBasisV1,
+        request: CpPostAclRecoveryRequestV1
+        | CpAdjudicatedPostAclRequestV1
+        | CpAdjudicatedSuccessorRequestV1,
+        context: PostAclRecoveryContext | AdjudicatedSuccessorRecoveryContext,
+        basis: PostAclRecoveryBasisV1 | AdjudicatedSuccessorBasisV1,
     ) -> None:
         require(
             self.config.operator_revision is not None
@@ -1581,6 +1620,60 @@ class ExistingCpTransitionHost:
         )
         return cast(CandidateMeasurementV1, measured), rowset_digest, count
 
+    def _adjudicated_successor_binding(
+        self,
+        request: CpAdjudicatedSuccessorRequestV1,
+        context: AdjudicatedSuccessorRecoveryContext,
+    ) -> None:
+        require(
+            type(context) is AdjudicatedSuccessorRecoveryContext
+            and self._post_acl_recovery_context is context
+            and self._held_fence is None
+            and self._committed_context is None
+            and self._failed_candidate_context is None,
+            "adjudicated_successor_context_mismatch",
+        )
+        require(
+            request["basis"]["context_digest"] == context.context_digest
+            and request["adjudication"] == context.adjudication
+            and request["basis"] == adjudicated_successor_basis(context),
+            "adjudicated_successor_context_mismatch",
+        )
+        self._post_acl_common_binding(request, context, request["basis"])
+
+    @staticmethod
+    def _adjudicated_successor_reading(
+        connection: Connection,
+        request: CpAdjudicatedSuccessorRequestV1,
+        context: AdjudicatedSuccessorRecoveryContext,
+    ) -> dict[str, object]:
+        """Every field is a live read; nothing is copied from the expectation.
+
+        Comparison with the signed pins is the core validator's job
+        (`_validate_adjudicated_successor_inspection`), applied by the callers.
+        """
+        measured = dict(measure_candidate_quiescence(connection))
+        catalogue = measured.pop("catalogue_bytes", None)
+        require(
+            type(catalogue) is bytes, "adjudicated_successor_measurement_unavailable"
+        )
+        measured["catalogue_digest"] = raw_digest(cast(bytes, catalogue))
+        _shape(measured, CandidateMeasurementV1)
+        rowset_digest, count = measure_complete_heartbeat_rowset(connection)
+        holding = transition_fence.fence_is_holding(connection, context.proof)
+        return {
+            "source": request["source"],
+            "target": request["target"],
+            "measurement": measured,
+            "heartbeat_rowset_digest": rowset_digest,
+            "heartbeat_row_count": count,
+            "fence": {
+                "holding": holding,
+                "fence_id": context.proof.fence_id,
+                "fence_digest": context.proof.digest(),
+            },
+        }
+
     @staticmethod
     def _post_acl_measurement(
         connection: Connection,
@@ -1617,12 +1710,28 @@ class ExistingCpTransitionHost:
         context: AdjudicatedPostAclRecoveryContext,
     ) -> tuple[CandidateMeasurementV1, str, int]: ...
 
+    @overload
     def _post_acl_current_database(
         self,
         connection: Connection,
-        request: CpPostAclRecoveryRequestV1 | CpAdjudicatedPostAclRequestV1,
-        context: PostAclRecoveryContext | AdjudicatedPostAclRecoveryContext,
-    ) -> CandidateMeasurementV1 | tuple[CandidateMeasurementV1, str, int]:
+        request: CpAdjudicatedSuccessorRequestV1,
+        context: AdjudicatedSuccessorRecoveryContext,
+    ) -> dict[str, object]: ...
+
+    def _post_acl_current_database(
+        self,
+        connection: Connection,
+        request: CpPostAclRecoveryRequestV1
+        | CpAdjudicatedPostAclRequestV1
+        | CpAdjudicatedSuccessorRequestV1,
+        context: PostAclRecoveryContext
+        | AdjudicatedPostAclRecoveryContext
+        | AdjudicatedSuccessorRecoveryContext,
+    ) -> (
+        CandidateMeasurementV1
+        | tuple[CandidateMeasurementV1, str, int]
+        | dict[str, object]
+    ):
         self._identity(connection, request)
         self._check_fence_baseline(connection, request)
         candidate_roles.require_planned_target_only_connect(
@@ -1647,6 +1756,13 @@ class ExistingCpTransitionHost:
             ).all(),
             "post_acl_candidate_sessions_present",
         )
+        if request["schema"] == "dotmac.cp_adjudicated_successor_request/1":
+            require(
+                type(context) is AdjudicatedSuccessorRecoveryContext,
+                "adjudicated_successor_context_required",
+            )
+            assert isinstance(context, AdjudicatedSuccessorRecoveryContext)  # noqa: S101
+            return self._adjudicated_successor_reading(connection, request, context)
         if request["schema"] == "dotmac.cp_adjudicated_post_acl_request/1":
             require(
                 type(context) is AdjudicatedPostAclRecoveryContext,
@@ -1660,7 +1776,9 @@ class ExistingCpTransitionHost:
 
     def _post_acl_target_runtime(
         self,
-        request: CpPostAclRecoveryRequestV1 | CpAdjudicatedPostAclRequestV1,
+        request: CpPostAclRecoveryRequestV1
+        | CpAdjudicatedPostAclRequestV1
+        | CpAdjudicatedSuccessorRequestV1,
         *,
         stopped: bool,
     ) -> None:
@@ -1874,6 +1992,70 @@ class ExistingCpTransitionHost:
                 "measurement": measurement,
                 "heartbeat_rowset_digest": rowset_digest,
                 "heartbeat_row_count": count,
+            },
+        )
+
+    def inspect_adjudicated_successor_recovery(
+        self,
+        request: CpAdjudicatedSuccessorRequestV1,
+        context: AdjudicatedSuccessorRecoveryContext,
+    ) -> bytes:
+        self._inspect_installation(request)
+        self._adjudicated_successor_binding(request, context)
+        require(self.proof == context.proof, "adjudicated_successor_fence_mismatch")
+        self._http(self.config.external_ready_url, expected=503)
+        self._post_acl_target_runtime(request, stopped=False)
+        self._strict(request)
+        with self._connect(request["database"]) as connection:
+            reading = self._post_acl_current_database(connection, request, context)
+        self._strict(request)
+        self._request = request
+        return canonical_json(reading)
+
+    def rebind_adjudicated_successor_recovery(
+        self,
+        request: CpAdjudicatedSuccessorRequestV1,
+        nonce: str,
+        context: AdjudicatedSuccessorRecoveryContext,
+    ) -> bytes:
+        self._bound(request, nonce)
+        require(self._post_acl_writers_stopped, "post_acl_writers_stop_required")
+        self._post_acl_writers_stopped = False  # No resuming a partial rebind.
+        require(nonce != context.host_nonce, "post_acl_nonce_reused")
+        require(self.proof == context.proof, "adjudicated_successor_fence_mismatch")
+        self._http(self.config.external_ready_url, expected=503)
+        self._post_acl_target_runtime(request, stopped=True)
+        self._strict(request)
+        with self._connect(request["database"]) as connection:
+            reading = self._post_acl_current_database(connection, request, context)
+            # The live reading must still equal the pins signed in the request.
+            _validate_adjudicated_successor_inspection(reading, request, context)
+            self.proof = transition_fence.fence_writers(
+                connection,
+                database=request["database"],
+                fence_id=nonce,
+                session_wait_seconds=self.config.session_wait_seconds,
+                prior=context.proof,
+                expected_prior_fence_id=context.host_nonce,
+            )
+        self.store.put(canonical_json(self.proof.to_document()))
+        self._strict(request)
+        basis = request["basis"]
+        return self._evidence(
+            request,
+            nonce,
+            "adjudicated-successor-rebound",
+            {
+                "prior_fence_id": context.host_nonce,
+                "fence_id": nonce,
+                "original_fence_digest": basis["original_fence_digest"],
+                "current_fence_digest": basis["current_fence_digest"],
+                "historical_measurement_digest": basis["frontier_measurement_digest"],
+                "present_measurement_digest": basis["present_measurement_digest"],
+                "adjudication_digest": basis["adjudication_digest"],
+                "measurement": reading["measurement"],
+                "heartbeat_rowset_digest": reading["heartbeat_rowset_digest"],
+                "heartbeat_row_count": reading["heartbeat_row_count"],
             },
         )
 
@@ -2108,12 +2290,16 @@ class ExistingCpTransitionHost:
         post_acl = request["schema"] in {
             "dotmac.cp_post_acl_recovery_request/1",
             "dotmac.cp_adjudicated_post_acl_request/1",
+            "dotmac.cp_adjudicated_successor_request/1",
         }
         if post_acl:
             self._post_acl_writers_stopped = False
             self._post_acl_target_runtime(
                 cast(
-                    CpPostAclRecoveryRequestV1 | CpAdjudicatedPostAclRequestV1, request
+                    CpPostAclRecoveryRequestV1
+                    | CpAdjudicatedPostAclRequestV1
+                    | CpAdjudicatedSuccessorRequestV1,
+                    request,
                 ),
                 stopped=False,
             )
@@ -2724,7 +2910,22 @@ class ExistingCpTransitionHost:
         self.candidate_phase = None
         self._bound(request, nonce)
         proof = self._strict(request)
-        if request["schema"] == "dotmac.cp_adjudicated_post_acl_request/1":
+        if request["schema"] == "dotmac.cp_adjudicated_successor_request/1":
+            require(
+                type(self._post_acl_recovery_context)
+                is AdjudicatedSuccessorRecoveryContext,
+                "adjudicated_successor_context_required",
+            )
+            assert isinstance(  # noqa: S101
+                self._post_acl_recovery_context, AdjudicatedSuccessorRecoveryContext
+            )
+            historical = self._post_acl_recovery_context.recovery_context()
+            require(
+                request_digest(self._post_acl_recovery_context.original.request)
+                in historical,
+                "recovery_missing",
+            )
+        elif request["schema"] == "dotmac.cp_adjudicated_post_acl_request/1":
             require(
                 type(self._post_acl_recovery_context)
                 is AdjudicatedPostAclRecoveryContext,

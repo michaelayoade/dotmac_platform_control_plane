@@ -19,6 +19,7 @@ from test_cp_adjudicated_post_acl_recovery import (
 )
 from test_cp_adjudicated_successor_recovery import (
     successor,  # noqa: F401
+    successor_distinct,  # noqa: F401
 )
 from test_cp_committed_continuation import committed, fresh_store  # noqa: F401
 from test_cp_failed_candidate_recovery import failed, failed_v1  # noqa: F401
@@ -510,3 +511,87 @@ def test_successor_context_is_refused_by_every_r_generation(successor):
     with pytest.raises(ContractError) as refused:
         cp.verify_adjudicated_successor_frontier(context.predecessor, value)
     assert code(refused) == "unsupported_recovery_generation"
+
+
+@pytest.mark.parametrize(
+    "fault", ["measurement", "rowset", "row-count", "fence-not-holding"]
+)
+def test_second_inspection_drift_refuses_fails_closed_and_keeps_the_claim(
+    successor, fault
+):
+    """Drift after writers are stopped is the live-state race R' must close."""
+    context, value, *_ = successor
+    hosts = []
+
+    class SecondDriftHost(SuccessorHost):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            hosts.append(self)
+            self.inspections = 0
+
+        def inspect_adjudicated_successor_recovery(self, request, context):
+            self.inspections += 1
+            document = cp._adjudicated_successor_inspection_expected(request, context)
+            if self.inspections == 2:
+                document = copy.deepcopy(document)
+                if fault == "measurement":
+                    document["measurement"]["relations"][0][5] += 1
+                elif fault == "rowset":
+                    document["heartbeat_rowset_digest"] = digest({"drift": 1})
+                elif fault == "row-count":
+                    document["heartbeat_row_count"] = 2
+                else:
+                    document["fence"]["holding"] = False
+            self.events.append("inspect-present")
+            return canonical_json(document)
+
+    with pytest.raises(ContractError):
+        run(successor, host_type=SecondDriftHost)
+    host = hosts[0]
+    assert host.inspections == 2
+    # Writers were stopped before the drift was seen, so the attempt compensated.
+    assert "writers-stopped" in host.events
+    assert "failure" in host.events
+    assert "adjudicated-successor-rebound" not in host.events
+    # The single claim stays consumed: no second attempt, and this generation's
+    # failure is not a predecessor.
+    context.prior_store.read(
+        cp.adjudicated_successor_frontier_key(context), kind="reservation"
+    )
+    with pytest.raises(FileExistsError):
+        context.prior_store.reserve_adjudicated_successor_frontier(
+            context,
+            value,
+            host_nonce="a" * 64,
+            fresh_reservation_digest=digest({"r": 1}),
+        )
+    with pytest.raises(ContractError):
+        cp.verify_adjudicated_successor_frontier(context, value)
+
+
+def test_end_to_end_through_the_real_store_derivation_with_distinct_revisions(
+    successor_distinct, monkeypatch, tmp_path
+):
+    context, value, *_ = successor_distinct
+    failed_revision = context.request["operator_revision"]
+    older = context.historical.request["operator_revision"]
+    assert failed_revision != older and failed_revision[:8] != older[:8]
+    derived = cp.POST_ACL_INSTALLATION_ROOT / failed_revision[:8] / "artifact-store"
+    assert context.prior_store.root == derived
+    assert cp._adjudicated_successor_store_path(context.request) == derived
+    cp.verify_adjudicated_successor_frontier(context, value)
+    fresh, host, result = run(successor_distinct)
+    receipt = cp.verify_any_receipt(
+        fresh.read(result, kind="receipt"),
+        store=fresh,
+        request=value,
+        host_nonce=host.nonce,
+        recovery={},
+        routing_gate=True,
+        post_acl_contexts={context.context_digest: context},
+    )
+    assert receipt["phase"] == "complete"
+    # A different installation root re-derives another location and refuses.
+    monkeypatch.setattr(cp, "POST_ACL_INSTALLATION_ROOT", tmp_path / "elsewhere")
+    with pytest.raises(ContractError):
+        cp.verify_adjudicated_successor_frontier(context, value)

@@ -605,7 +605,10 @@ def test_base_candidate_environment_cannot_copy_original_writer_credentials(
 
 
 def test_evidence_is_bound_to_original_nonce(host, monkeypatch):
-    request = cast(CpTransitionRequestV1, {"database": "cp"})
+    request = cast(
+        CpTransitionRequestV1,
+        {"schema": "dotmac.cp_transition_request/1", "database": "cp"},
+    )
     host._request = request
     host._nonce = "original"
     with pytest.raises(ContractError, match="host_nonce_mismatch"):
