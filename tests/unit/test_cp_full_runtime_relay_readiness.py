@@ -72,7 +72,14 @@ def runtime(tmp_path, monkeypatch):
         config, store=ArtifactStore(tmp_path), recovery={}
     )
     host._acl_restored = True
-    request = cast(TransitionRequest, {"database": "cp", "target": {"heads": []}})
+    request = cast(
+        TransitionRequest,
+        {
+            "schema": "dotmac.cp_transition_request/1",
+            "database": "cp",
+            "target": {"heads": []},
+        },
+    )
     host._request = request
     host._nonce = "a" * 64
     monkeypatch.setattr(host, "_run", lambda *args, **kwargs: "")
