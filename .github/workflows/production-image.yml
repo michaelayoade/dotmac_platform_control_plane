@@ -54,6 +54,8 @@ env:
 
 jobs:
   candidate:
+    # Bootstrap inputs are not normal producer admission or release authority.
+    environment: production
     # A pull-request run and a failed main run emit workflow_run events too.
     # Neither may reach the publication path; the verifier below re-checks all
     # of this against the API rather than trusting the event payload.
@@ -68,6 +70,10 @@ jobs:
       reference: ${{ steps.publish.outputs.reference }}
       source_sha: ${{ steps.select.outputs.source_sha }}
     steps:
+      - name: Hold publication during the finite CI bootstrap
+        run: |
+          echo '::error::Publication held: qualify normal producer inputs and obtain exact release approval before removing this hold.'
+          exit 1
       # ── 1. Select an exact protected-main revision ──────────────────────
       - name: Check out main to resolve its current head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

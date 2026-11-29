@@ -42,7 +42,7 @@ def _commands(script: str) -> str:
     )
 
 
-def test_runtime_image_uses_a_build_secret_and_runs_unprivileged() -> None:
+def test_runtime_image_uses_admitted_inputs_and_runs_unprivileged() -> None:
     dockerfile = _text("Dockerfile")
 
     assert dockerfile.startswith("# syntax=docker/dockerfile:")
@@ -55,12 +55,16 @@ def test_runtime_image_uses_a_build_secret_and_runs_unprivileged() -> None:
     ]
     assert "--require-hashes --only-binary=:all:" in dockerfile
     assert ".github/bootstrap/poetry-requirements.txt" in dockerfile
-    assert "--mount=type=secret,id=forgejo_token" in dockerfile
-    assert "POETRY_HTTP_BASIC_FORGEJO_PASSWORD" in dockerfile
+    assert (
+        "--mount=type=bind,from=cp_private,target=/run/cp-private,readonly"
+        in dockerfile
+    )
+    assert "bootstrap-install --inputs /run/cp-private --only-main" in dockerfile
+    assert "--mount=type=secret" not in dockerfile
+    assert "POETRY_HTTP_BASIC_FORGEJO_PASSWORD" not in dockerfile
     assert not re.search(
         r"^(?:ARG|ENV) .*FORGEJO.*(?:TOKEN|PASSWORD)", dockerfile, re.M
     )
-    assert "poetry install --only main --no-root" in dockerfile
     assert "USER 10001:10001" in dockerfile
     assert 'CMD ["uvicorn", "vendor_cp.main:app"' in dockerfile
 

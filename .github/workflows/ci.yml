@@ -21,22 +21,24 @@ jobs:
     # Test execution belongs on a disposable GitHub-hosted runner. The Vendor
     # CP has no reason to give repository code a persistent-host foothold.
     runs-on: ubuntu-latest
+    env:
+      CI_BOOTSTRAP_APPROVED_HEAD: ${{ vars.CI_BOOTSTRAP_APPROVED_HEAD }}
+      POETRY_VIRTUALENVS_IN_PROJECT: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
       - uses: ./.github/actions/setup-poetry
-      # The kernel resolves from the PRIVATE Forgejo registry, authenticated as the
-      # dedicated `ci-reader` identity (a Forgejo user in the org's read-only
-      # `ci-readers` team — package-read ONLY, no publish rights).
-      # FORGEJO_READ_TOKEN is ci-reader's read:package token; its canonical source
-      # is OpenBao (secret/dotmac/forgejo/read-token).
-      - name: Install (kernel from Forgejo)
-        env:
-          POETRY_HTTP_BASIC_FORGEJO_USERNAME: ci-reader
-          POETRY_HTTP_BASIC_FORGEJO_PASSWORD: ${{ secrets.FORGEJO_READ_TOKEN }}
-        run: poetry install
+      # Admission binds the public bundle to the approved source and event.
+      # Missing approval, expired inputs or a changed member fails this job.
+      - name: Fetch and admit reviewed CI bootstrap inputs
+        run: python3 scripts/warm_reviewed_private_artifacts.py bootstrap-fetch --out "$RUNNER_TEMP/cp-ci-inputs"
+      - name: Install all normal Poetry groups from admitted inputs
+        run: '"$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/warm_reviewed_private_artifacts.py bootstrap-install --inputs "$RUNNER_TEMP/cp-ci-inputs"'
       - name: Lint
         run: poetry run ruff check .
       - name: Format check
@@ -73,14 +75,14 @@ jobs:
       # safety or about FOR UPDATE SKIP LOCKED actually holding. A skipped
       # security test is not a passing one.
 
-  # Postgres-backed suites also run on a disposable GitHub-hosted runner.
-  # Ubuntu runners reach registry.dotmac.io (the kernel release workflow
-  # already publishes to and installs from there), so the private kernel
-  # still resolves.
+  # Postgres-backed suites also run on a disposable GitHub-hosted runner,
+  # using the same admitted dependency inputs as the source checks.
   postgres:
     # Ubuntu 24.04 supplies PostgreSQL 16 clients from the official Ubuntu repo.
     runs-on: ubuntu-24.04
     env:
+      CI_BOOTSTRAP_APPROVED_HEAD: ${{ vars.CI_BOOTSTRAP_APPROVED_HEAD }}
+      POETRY_VIRTUALENVS_IN_PROJECT: "true"
       COMPOSE_PROJECT_NAME: cp-postgres-${{ github.run_id }}-${{ github.run_attempt }}
       TEST_DB_PORT: "5439"
       TEST_RESTORE_DB_PORT: "5440"
@@ -98,15 +100,19 @@ jobs:
       D16_DISPOSABLE_PG16: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
       - uses: ./.github/actions/setup-poetry
-      - name: Install (kernel from Forgejo)
-        env:
-          POETRY_HTTP_BASIC_FORGEJO_USERNAME: ci-reader
-          POETRY_HTTP_BASIC_FORGEJO_PASSWORD: ${{ secrets.FORGEJO_READ_TOKEN }}
-        run: poetry install
+      # Admission binds the public bundle to the approved source and event.
+      # Missing approval, expired inputs or a changed member fails this job.
+      - name: Fetch and admit reviewed CI bootstrap inputs
+        run: python3 scripts/warm_reviewed_private_artifacts.py bootstrap-fetch --out "$RUNNER_TEMP/cp-ci-inputs"
+      - name: Install all normal Poetry groups from admitted inputs
+        run: '"$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/warm_reviewed_private_artifacts.py bootstrap-install --inputs "$RUNNER_TEMP/cp-ci-inputs"'
       - name: Install and verify native PostgreSQL 16 tools
         run: |
           set -euo pipefail
@@ -188,32 +194,31 @@ jobs:
   # named after a sentence.)
   kernel-pin:
     runs-on: ubuntu-latest
+    env:
+      CI_BOOTSTRAP_APPROVED_HEAD: ${{ vars.CI_BOOTSTRAP_APPROVED_HEAD }}
+      POETRY_VIRTUALENVS_IN_PROJECT: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
       - uses: ./.github/actions/setup-poetry
-      - name: Install (kernel from Forgejo)
-        env:
-          POETRY_HTTP_BASIC_FORGEJO_USERNAME: ci-reader
-          POETRY_HTTP_BASIC_FORGEJO_PASSWORD: ${{ secrets.FORGEJO_READ_TOKEN }}
-        run: poetry install
+      # Admission binds the public bundle to the approved source and event.
+      # Missing approval, expired inputs or a changed member fails this job.
+      - name: Fetch and admit reviewed CI bootstrap inputs
+        run: python3 scripts/warm_reviewed_private_artifacts.py bootstrap-fetch --out "$RUNNER_TEMP/cp-ci-inputs"
+      - name: Install all normal Poetry groups from admitted inputs
+        run: '"$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/warm_reviewed_private_artifacts.py bootstrap-install --inputs "$RUNNER_TEMP/cp-ci-inputs"'
       # One step, deliberately. The pin, the version below it and the module
       # names the failure must carry are three facts that have to describe the
       # same run; passing them between steps through the environment is how two
       # of them come to describe different ones.
       - name: The pin excludes the version below it, and the composition needs it
-        env:
-          TOKEN: ${{ secrets.FORGEJO_READ_TOKEN }}
         run: |
           set -euo pipefail
-          trap 'rm -f -- "${HOME}/.netrc"' EXIT HUP INT TERM
-          umask 077
-          : > "${HOME}/.netrc"
-          chmod 600 "${HOME}/.netrc"
-          printf 'machine %s login %s password %s\n' \
-            "registry.dotmac.io" "ci-reader" "${TOKEN}" >> "${HOME}/.netrc"
 
           PIN=$(poetry run python scripts/kernel_floor.py pinned)
           echo "the assembly pins dotmac-kernel ${PIN}"
@@ -224,21 +229,22 @@ jobs:
           # The index, not arithmetic. It has gaps — there is no published
           # 0.1.0a96 — and a target that was never published would make this
           # lane fail on a resolver error while reporting the pin proven.
-          curl --netrc -sS --fail -o kernel-index.html \
-            "https://registry.dotmac.io/api/packages/dotmac/pypi/simple/dotmac-kernel/"
+          # Use the raw captured upstream page, including excluded releases.
+          # The admitted install index intentionally contains only locked inputs.
+          cp "$RUNNER_TEMP/cp-ci-inputs/upstream-pages/dotmac-kernel.html" kernel-index.html
           EXCLUDED=$(poetry run python scripts/kernel_floor.py excluded --index-html kernel-index.html)
           echo "the newest published kernel this pin excludes: ${EXCLUDED}"
+          EXCLUDED_WHEEL="$RUNNER_TEMP/cp-ci-inputs/files/dotmac_kernel-${EXCLUDED}-py3-none-any.whl"
+          PIN_WHEEL="$RUNNER_TEMP/cp-ci-inputs/files/dotmac_kernel-${PIN}-py3-none-any.whl"
+          test -f "$EXCLUDED_WHEEL"
+          test -f "$PIN_WHEEL"
 
           # A scratch install of the excluded kernel, used ONLY as something to
           # compare against. Real files rather than a hand-kept table of which
           # alpha introduced which module: a table has rows somebody must
           # remember to add, and the row nobody added is invisible.
           python -m venv /tmp/excluded
-          /tmp/excluded/bin/pip install --quiet --upgrade pip
-          /tmp/excluded/bin/pip install --quiet --no-deps \
-            --index-url "https://pypi.org/simple" \
-            --extra-index-url "https://registry.dotmac.io/api/packages/dotmac/pypi/simple" \
-            "dotmac-kernel==${EXCLUDED}"
+          /tmp/excluded/bin/pip install --quiet --no-index --no-deps "$EXCLUDED_WHEEL"
           KERNEL_ROOT=$(/tmp/excluded/bin/python -c \
             "import importlib.util as u; print(u.find_spec('dotmac_kernel').submodule_search_locations[0])")
 
@@ -253,11 +259,8 @@ jobs:
           # 1. THE RESOLVER. The pin has to be enforced by something that
           #    actually resolves, not only by a number in a file.
           python -m venv /tmp/resolver-check
-          /tmp/resolver-check/bin/pip install --quiet --upgrade pip
-          if /tmp/resolver-check/bin/pip install --quiet \
-               --index-url "https://pypi.org/simple" \
-               --extra-index-url "https://registry.dotmac.io/api/packages/dotmac/pypi/simple" \
-               "dotmac-kernel==${PIN}" "dotmac-kernel==${EXCLUDED}" > resolver.log 2>&1; then
+          if /tmp/resolver-check/bin/pip install --quiet --no-index --no-deps \
+               "$PIN_WHEEL" "$EXCLUDED_WHEEL" > resolver.log 2>&1; then
             echo "::error::pip installed dotmac-kernel ${PIN} and ${EXCLUDED} together."
             exit 1
           fi
@@ -307,10 +310,7 @@ jobs:
           # 2. THE BEHAVIOUR. `--no-deps --force-reinstall` defeats the
           #    constraint on purpose: nothing else in the environment changes,
           #    so a failure below can only be the kernel downgrade.
-          poetry run pip install --quiet --no-deps --force-reinstall \
-            --index-url "https://pypi.org/simple" \
-            --extra-index-url "https://registry.dotmac.io/api/packages/dotmac/pypi/simple" \
-            "dotmac-kernel==${EXCLUDED}"
+          poetry run pip install --quiet --no-index --no-deps --force-reinstall "$EXCLUDED_WHEEL"
           status=0
           DATABASE_URL=postgresql+psycopg://app_user@127.0.0.1:5432/vendor_cp \
           PLATFORM_DATABASE_URL=postgresql+psycopg://platform_api@127.0.0.1:5432/vendor_cp \
@@ -344,18 +344,21 @@ jobs:
 
   image:
     runs-on: ubuntu-latest
+    env:
+      CI_BOOTSTRAP_APPROVED_HEAD: ${{ vars.CI_BOOTSTRAP_APPROVED_HEAD }}
+      POETRY_VIRTUALENVS_IN_PROJECT: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Fetch and admit reviewed CI bootstrap inputs
+        run: python3 scripts/warm_reviewed_private_artifacts.py bootstrap-fetch --out "$RUNNER_TEMP/cp-ci-inputs"
       - name: Build the production runtime without publishing
-        env:
-          FORGEJO_READ_TOKEN: ${{ secrets.FORGEJO_READ_TOKEN }}
         run: |
           set -euo pipefail
           DOCKER_BUILDKIT=1 docker build \
-            --secret id=forgejo_token,env=FORGEJO_READ_TOKEN \
+            --build-context cp_private="$RUNNER_TEMP/cp-ci-inputs" \
             --build-arg "SOURCE_REVISION=${GITHUB_SHA}" \
             --tag dotmac-vendor-control-plane:ci .
       - name: Record the CI candidate identity with the publication recorder
@@ -491,7 +494,7 @@ jobs:
       # would drift, and a drifting rehearsal is worse than none.
       - name: Build the immutable historical test fixture
         env:
-          FORGEJO_READ_TOKEN: ${{ secrets.FORGEJO_READ_TOKEN }}
+          CP_BOOTSTRAP_INPUTS: ${{ runner.temp }}/cp-ci-inputs
         run: .github/candidate/build_native_source_fixture.sh
       - name: Rehearse the acceptance battery against the built bytes
         # The revision the battery's profile readback expects. Supplied from
