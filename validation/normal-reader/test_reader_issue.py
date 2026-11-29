@@ -1,0 +1,293 @@
+"""Synthetic effect tests only: no registry, GitHub, SSH, Docker or real secrets."""
+
+import copy
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import reader_delivery as delivery
+import reader_issue as issue
+import reader_revocation_sql as sql
+import remote_reader as remote
+
+spec = importlib.util.spec_from_file_location(
+    "frozen_issue_core", Path(__file__).parent / "frozen/orchestrator.py"
+)
+core = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(core)
+TOKEN = "c" * 40
+
+
+class Journal:
+    def __init__(self, fault=None):
+        self.events = []
+        self.fault = fault
+
+    def write(self, stage, **fields):
+        if self.fault == stage:
+            raise OSError("synthetic journal failure")
+        self.events.append({"stage": stage, **fields})
+
+
+class IO:
+    def __init__(self, fault=None):
+        self.fault = fault
+        self.before = {"users": [{"id": 10, "name": issue.USER}], "tokens": []}
+        self.meta = copy.deepcopy(self.before)
+        self.calls = []
+        self.minted = self.revoked = self.secret = False
+
+    def require_admission(self):
+        self.calls.append("admission")
+        if self.fault == "admission":
+            raise ValueError("synthetic")
+
+    def metadata(self, user):
+        assert user == issue.USER
+        return copy.deepcopy(self.meta)
+
+    def require_ready(self, meta, zero_tokens=True):
+        assert len(meta["tokens"]) == (0 if zero_tokens else 1)
+
+    def status(self, value):
+        self.calls.append("status")
+        if value in (None, "0" * 40):
+            return 401
+        if self.revoked:
+            return 401
+        return 403 if self.fault == "positive" else 200
+
+    def mint(self, user, name, scope):
+        self.calls.append("mint")
+        assert (user, name, scope) == (issue.USER, issue.NAME, issue.SCOPE)
+        assert not self.minted
+        self.minted = True
+        self.meta["tokens"] = [
+            {
+                "id": 32,
+                "uid": 10,
+                "name": name,
+                "scope": scope,
+                "created_unix": int(time.time()),
+            }
+        ]
+        if self.fault == "lost-mint":
+            raise OSError("lost response")
+        return (TOKEN + "\n").encode()
+
+    def validate_binding(self, binding):
+        sql.build_revocation_sql(binding)
+
+    def deliver(self, value):
+        self.calls.append("deliver")
+        assert value == TOKEN
+        self.secret = True
+        if self.fault in ("delivery", "sink-and-revoke"):
+            raise OSError("uncertain delivery")
+
+    def verify_delivery(self, binding):
+        self.calls.append("verify")
+        if self.fault == "verify":
+            raise ValueError("synthetic")
+
+    def revoke_once(self, binding):
+        self.calls.append("revoke")
+        assert self.calls.count("revoke") == 1
+        if self.fault in ("revoke", "sink-and-revoke"):
+            raise OSError("uncertain revoke")
+        self.revoked = True
+        self.meta = copy.deepcopy(self.before)
+
+    def remove_delivery_if_owned(self):
+        self.calls.append("sink-cleanup")
+        if self.fault == "sink-and-revoke":
+            raise OSError("uncertain sink")
+        self.secret = False
+
+
+class IssueTests(unittest.TestCase):
+    def test_success_retains_only_new_reader_and_nonsecret_binding(self):
+        io = IO()
+        log = Journal()
+        result = issue.issue(io, log, core.__dict__)
+        self.assertEqual(result["status"], "ISSUED")
+        self.assertEqual(result["binding"]["token_id"], 32)
+        self.assertTrue(io.secret)
+        self.assertFalse(io.revoked)
+        self.assertNotIn(TOKEN, json.dumps(log.events) + json.dumps(result))
+        self.assertLess(io.calls.index("admission"), io.calls.index("mint"))
+        self.assertLess(
+            [e["stage"] for e in log.events].index("token_bound"),
+            [e["stage"] for e in log.events].index("reader_delivered"),
+        )
+
+    def test_pre_mint_failure_has_no_cleanup_or_mint(self):
+        io = IO("admission")
+        with self.assertRaises(issue.Stopped):
+            issue.issue(io, Journal(), core.__dict__)
+        self.assertFalse(io.minted)
+        self.assertNotIn("revoke", io.calls)
+
+    def test_failures_reconcile_one_new_binding_and_cleanup_once(self):
+        for fault in ("lost-mint", "positive", "delivery", "verify"):
+            with self.subTest(fault=fault):
+                io = IO(fault)
+                log = Journal()
+                with self.assertRaises(issue.Stopped):
+                    issue.issue(io, log, core.__dict__)
+                self.assertTrue(io.revoked)
+                self.assertFalse(io.secret)
+                self.assertEqual(io.calls.count("mint"), 1)
+                self.assertEqual(io.calls.count("revoke"), 1)
+                self.assertNotIn(TOKEN, json.dumps(log.events))
+                contained = next(
+                    e for e in log.events if e["stage"] == "failure_contained"
+                )
+                self.assertEqual(contained["same_token_401"], fault != "lost-mint")
+
+    def test_sink_failure_does_not_skip_revoke(self):
+        io = IO("sink-and-revoke")
+        with self.assertRaisesRegex(issue.Stopped, "cleanup_uncertain"):
+            issue.issue(io, Journal(), core.__dict__)
+        self.assertIn("sink-cleanup", io.calls)
+        self.assertEqual(io.calls.count("revoke"), 1)
+
+    def test_journal_failure_does_not_skip_remote_durable_cleanup(self):
+        io = IO("delivery")
+        with self.assertRaises(issue.Stopped):
+            issue.issue(io, Journal("before_failure_cleanup"), core.__dict__)
+        self.assertTrue(io.revoked)
+        self.assertFalse(io.secret)
+
+    def test_exact_new_sql_binding_refuses_other_tokens_and_owner(self):
+        b = {
+            "kind": "reader",
+            "token_id": 32,
+            "user_id": 10,
+            "username": issue.USER,
+            "token_name": issue.NAME,
+            "scope": issue.SCOPE,
+            "created_unix": int(time.time()),
+        }
+        text = sql.build_revocation_sql(b)
+        self.assertIn("COMMIT;", text)
+        self.assertEqual(text.count("DELETE FROM access_token"), 1)
+        for key, value in [
+            ("token_id", 31),
+            ("user_id", 1),
+            ("username", "dotmac-admin"),
+            ("token_name", "old-token"),
+            ("scope", "all"),
+            ("kind", "bootstrap"),
+            ("created_unix", True),
+        ]:
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    sql.build_revocation_sql({**b, key: value})
+
+    def test_remote_mint_marker_refuses_replay_before_mint(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(
+            remote, "ROOT", Path(t)
+        ):
+            backend = mock.Mock()
+            backend.metadata.return_value = {"tokens": []}
+            backend.mint.return_value = b"c" * 40
+            self.assertEqual(remote.action("mint", backend), b"c" * 40)
+            with self.assertRaises(FileExistsError):
+                remote.action("mint", backend)
+            self.assertEqual(backend.mint.call_count, 1)
+
+    def test_remote_revoke_durable_intent_refuses_uncertain_retry(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(
+            remote, "ROOT", Path(t)
+        ):
+            backend = mock.Mock()
+            backend.sql = {"build_revocation_sql": lambda b: "SQL"}
+            backend.revoke.side_effect = OSError("lost commit response")
+            data = mock.Mock()
+            data.buffer = io.BytesIO(b'{"token_id":32}')
+            with mock.patch.object(remote.sys, "stdin", data):
+                with self.assertRaises(OSError):
+                    remote.action("revoke", backend)
+            data.buffer = io.BytesIO(b'{"token_id":32}')
+            with mock.patch.object(remote.sys, "stdin", data):
+                with self.assertRaises(FileExistsError):
+                    remote.action("revoke", backend)
+            self.assertEqual(backend.revoke.call_count, 1)
+
+
+class DeliveryBoundaryTests(unittest.TestCase):
+    def test_pre_delivery_drift_never_sets_or_deletes_an_unowned_sink(self):
+        for fault in ("occupied", "policy", "variables"):
+            with self.subTest(fault=fault):
+                io = object.__new__(delivery.IO)
+                base = {
+                    "environment": {
+                        "id": 1,
+                        "name": "dependency-bundle",
+                        "can_admins_bypass": False,
+                    },
+                    "branches": {
+                        "branch_policies": [{"name": "main", "type": "branch"}]
+                    },
+                    "secrets": {"total_count": 0, "secrets": []},
+                    "variables": {"total_count": 0, "variables": []},
+                }
+                io.before_environment = copy.deepcopy(base)
+                changed = copy.deepcopy(base)
+                if fault == "occupied":
+                    changed["secrets"] = {
+                        "total_count": 1,
+                        "secrets": [{"name": delivery.SECRET}],
+                    }
+                if fault == "policy":
+                    changed["environment"]["can_admins_bypass"] = True
+                if fault == "variables":
+                    changed["variables"]["total_count"] = 1
+                io.environment = lambda: changed
+                io.gh_json = lambda path: {}
+                io.modules = {"github_boundary": mock.Mock()}
+                io.delivery_attempted = False
+                with mock.patch.object(delivery.subprocess, "run") as run:
+                    with self.assertRaises(delivery.Stopped):
+                        io.deliver(TOKEN)
+                    io.remove_delivery_if_owned()
+                    run.assert_not_called()
+                self.assertFalse(io.delivery_attempted)
+
+    def test_debug_and_python_path_environment_are_not_forwarded(self):
+        with mock.patch.dict(
+            delivery.os.environ,
+            {
+                "GH_DEBUG": "api",
+                "PYTHONPATH": "/evil",
+                "BASH_ENV": "/evil",
+                "FORGEJO_BUNDLE_READ_TOKEN": "synthetic",
+            },
+        ):
+            env = delivery.clean_environment()
+            self.assertFalse(
+                set(env)
+                & {"GH_DEBUG", "PYTHONPATH", "BASH_ENV", "FORGEJO_BUNDLE_READ_TOKEN"}
+            )
+
+    def test_packet_interpreter_mismatch_refuses_before_source_import(self):
+        packet = {
+            "python_binary": "/unapproved/python",
+            "python_binary_sha256": "0" * 64,
+        }
+        raw = json.dumps(packet).encode()
+        with mock.patch.object(delivery, "protected", return_value=raw):
+            import hashlib
+
+            with self.assertRaisesRegex(delivery.Stopped, "python_binary"):
+                delivery.load(hashlib.sha256(raw).hexdigest())
+
+
+if __name__ == "__main__":
+    unittest.main()

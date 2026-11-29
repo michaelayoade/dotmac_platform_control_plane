@@ -1,0 +1,45 @@
+name: CP normal reader source qualification
+on:
+  push:
+    branches: [validation/cp-normal-reader-20261129]
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify exact source and run isolated non-network mocks
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I -S -B - <<'PY'
+          import hashlib, json, pathlib, socket, ssl, subprocess, sys, unittest
+          from unittest import mock
+          root = pathlib.Path('validation/normal-reader').resolve()
+          manifest = json.loads((root/'source-manifest.json').read_text())
+          for name, digest in manifest.items():
+              assert hashlib.sha256((root/name).read_bytes()).hexdigest() == digest
+          assert sys.version_info >= (3, 11)
+          assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+          def refused(*args, **kwargs):
+              raise AssertionError('real network/process execution forbidden in source qualification')
+          socket.socket = refused
+          subprocess.run = refused
+          subprocess.Popen = refused
+          sys.path.insert(0, str(root))
+          result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover(str(root), pattern='test_*.py'))
+          receipt = {'tests':result.testsRun, 'failures':len(result.failures), 'errors':len(result.errors), 'skips':len(result.skipped), 'source_manifest':manifest, 'network_process_guard':True, 'synthetic_only':True, 'live_registry_contact':False, 'credential_issued':False, 'production_authority':False}
+          pathlib.Path('normal-reader-tests.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')
+          raise SystemExit(0 if result.wasSuccessful() else 1)
+          PY
+      - name: Retain nonsecret source qualification receipt
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: normal-reader-tests-${{ github.sha }}-${{ github.run_attempt }}
+          path: normal-reader-tests.json
+          if-no-files-found: error
+          retention-days: 30
