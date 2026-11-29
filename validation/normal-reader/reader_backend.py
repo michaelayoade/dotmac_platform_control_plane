@@ -4,6 +4,10 @@ All core namespaces and effects are supplied by the separately gated launcher.
 No candidate source, credential store, registry client or module loader lives here.
 """
 
+import time
+from datetime import datetime, timezone
+
+CUTOFF = datetime(2026, 12, 6, tzinfo=timezone.utc).timestamp()
 
 USER = "cp-bundle-reader"
 TOKEN_NAME = "cp-normal-bundle-20261129-r1"
@@ -100,6 +104,8 @@ def make_reader_backend(
                 raise Refused("reader_remint_forbidden")
             self.mint_attempted = True
             self.check_container("forgejo")
+            if time.time() >= CUTOFF:
+                raise Refused("packet_expired")
             return self.runtime["docker"](
                 [
                     "exec",

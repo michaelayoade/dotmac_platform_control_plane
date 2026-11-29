@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 import reader_delivery as delivery
+import reader_backend as reader_backend
 import reader_issue as issue
 import reader_revocation_sql as sql
 import remote_reader as remote
@@ -333,6 +334,34 @@ class CutoffTests(unittest.TestCase):
                 remote.action("mint", backend)
         backend.metadata.assert_not_called()
         backend.mint.assert_not_called()
+
+    def test_container_inspection_crossing_cutoff_refuses_mint_transport(self):
+        clock = [reader_backend.CUTOFF - 1]
+
+        class Base:
+            def __init__(self, cfg, *args):
+                self.cfg = cfg
+
+            def check_container(self, kind):
+                clock[0] = reader_backend.CUTOFF + 1
+
+        docker = mock.Mock()
+        backend = reader_backend.make_reader_backend(
+            {"cp_require_restricted": False, "forgejo_container_id": "fixed"},
+            {"Backend": Base},
+            {"docker": docker},
+            {},
+            {},
+            {},
+            None,
+            None,
+        )
+        with mock.patch.object(
+            reader_backend.time, "time", side_effect=lambda: clock[0]
+        ):
+            with self.assertRaisesRegex(reader_backend.Refused, "packet_expired"):
+                backend.mint(issue.USER, issue.NAME, issue.SCOPE)
+        docker.assert_not_called()
 
     def test_exact_cleanup_stays_available_after_cutoff(self):
         with tempfile.TemporaryDirectory() as t, mock.patch.object(
