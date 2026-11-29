@@ -22,14 +22,20 @@ jobs:
   rehearsal-issuer-harness:
     runs-on: ubuntu-latest
     env:
+      CI_BOOTSTRAP_APPROVED_HEAD: ${{ vars.CI_BOOTSTRAP_APPROVED_HEAD }}
       TEST_DB_PORT: "5439"
       TEST_DB_NAME: vendor_cp_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
       - uses: ./.github/actions/setup-poetry
+      - name: Fetch and admit reviewed CI bootstrap inputs
+        run: python3 scripts/warm_reviewed_private_artifacts.py bootstrap-fetch --out "$RUNNER_TEMP/cp-ci-inputs"
 
       # `docker-compose.test.yml` already mounts `init-roles.sh` -- the real
       # production role initializer -- so by the time this returns, all five
@@ -54,46 +60,41 @@ jobs:
           echo "installing ${wheel} with --no-deps into an isolated venv"
           /tmp/rehearsal-issuer-venv/bin/pip install --no-deps "$wheel"
 
-      # Same private-registry credential pattern as ci.yml's existing
-      # kernel-pin job: a scoped netrc, removed unconditionally on exit.
-      - name: Download the two locked private wheels and verify their sha256
-        env:
-          TOKEN: ${{ secrets.FORGEJO_READ_TOKEN }}
+      # Copy only the harness's exact three wheels from admitted public inputs.
+      # The excluded kernel used by another CI job must not enter this wheelset.
+      - name: Copy the locked private wheels and verify their sha256
         run: |
           set -euo pipefail
-          trap 'rm -f -- "${HOME}/.netrc"' EXIT HUP INT TERM
-          umask 077
-          : > "${HOME}/.netrc"
-          chmod 600 "${HOME}/.netrc"
-          printf 'machine %s login %s password %s\n' \
-            "registry.dotmac.io" "ci-reader" "${TOKEN}" >> "${HOME}/.netrc"
-
-          mkdir -p /tmp/private-wheels
-          /tmp/rehearsal-issuer-venv/bin/pip download --no-deps \
-            --index-url "https://pypi.org/simple" \
-            --extra-index-url "https://registry.dotmac.io/api/packages/dotmac/pypi/simple" \
-            --dest /tmp/private-wheels \
-            "dotmac-deployment-control==0.1.0a17" "dotmac-kernel==0.1.0a100"
-
-          # Source-only approval conformance uses the already pinned release.
-          /tmp/rehearsal-issuer-venv/bin/pip download --no-deps \
-            --index-url "https://pypi.org/simple" \
-            --extra-index-url "https://registry.dotmac.io/api/packages/dotmac/pypi/simple" \
-            --dest /tmp/private-wheels "dotmac-approvals==0.1.0a8"
-
           # A CI-level sanity check only -- defense in depth. The harness's
           # own verify_wheels/verify_installed re-checks this again, from
           # first principles, at test collection time regardless.
           python3 - <<'PY'
           import hashlib
           import json
+          import os
           import pathlib
+          import shutil
           import sys
 
           lock = json.loads(
               pathlib.Path("rehearsal_issuer_harness/artifacts.json").read_text()
           )
-          wheels = {p.name: p for p in pathlib.Path("/tmp/private-wheels").glob("*.whl")}
+          assert set(lock["artifacts"]) == {"dotmac-approvals", "dotmac-deployment-control", "dotmac-kernel"}
+          inputs = pathlib.Path(os.environ["RUNNER_TEMP"]) / "cp-ci-inputs"
+          files = inputs / "files"
+          assert inputs.is_dir() and not inputs.is_symlink()
+          assert files.is_dir() and not files.is_symlink()
+          destination = pathlib.Path("/tmp/private-wheels")
+          destination.mkdir(mode=0o700)
+          for spec in lock["artifacts"].values():
+              filename = spec["filename"]
+              assert pathlib.Path(filename).name == filename and "\\" not in filename
+              assert filename.endswith(".whl")
+              source = files / filename
+              assert source.is_file() and not source.is_symlink()
+              shutil.copyfile(source, destination / filename)
+          wheels = {p.name: p for p in destination.glob("*.whl")}
+          assert set(wheels) == {spec["filename"] for spec in lock["artifacts"].values()}
           import tomllib
           approvals = next(p for p in tomllib.loads(pathlib.Path("poetry.lock").read_text())["package"] if p["name"] == "dotmac-approvals")
           assert approvals["version"] == "0.1.0a8"
@@ -113,8 +114,8 @@ jobs:
               print(f"{name} sha256 matches artifacts.json: {digest}")
           PY
 
-      # verify_wheels/verify_installed check the DOWNLOADED files' bytes and
-      # the RUNNING interpreter's installed metadata separately -- downloading
+      # verify_wheels/verify_installed check the COPIED files' bytes and
+      # the RUNNING interpreter's installed metadata separately -- copying
       # a wheel does not install it. Without this step, importlib.metadata
       # finds nothing for either distribution and pytest_configure's
       # verify_installed() call fails before pytest collects a single test.

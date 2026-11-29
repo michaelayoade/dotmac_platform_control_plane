@@ -1264,7 +1264,21 @@ def test_native_harness_keeps_candidate_and_fixture_boundaries():
         assert marker in native
     assert "monkeypatch" not in native and "_TRANSITION_PERMISSIONS" not in native
     assert "348c31315efaaca9ea23ea7c025d137a3afaad74" in builder
-    assert "--secret id=forgejo_token,env=FORGEJO_READ_TOKEN" in builder
+    assert "CP_BOOTSTRAP_INPUTS" in builder
+    assert '--build-context "cp_private=$CP_BOOTSTRAP_INPUTS"' in builder
+    assert "from=cp_private,target=/run/cp-private,readonly" in builder
+    assert "bootstrap-install --inputs /run/cp-private --only-main" in builder
+    assert (
+        '"original_dockerfile_sha256": hashlib.sha256(original).hexdigest()' in builder
+    )
+    assert '"overlay_dockerfile_sha256": hashlib.sha256(overlay).hexdigest()' in builder
+    assert '"source_pair_unchanged": True' in builder
+    assert "text.count(old) != 1" in builder
+    assert "overlay = text.replace(old, new).encode()" in builder
+    assert 'bundle create "$PWD/native-source.bundle" source-fixture' in builder
+    assert 'show "$SOURCE_REVISION:deploy/product.toml"' in builder
+    assert "> native-source-descriptor.toml" in builder
+    assert "FORGEJO_READ_TOKEN" not in builder
     assert "docker push" not in builder and "docker login" not in builder
 
 
