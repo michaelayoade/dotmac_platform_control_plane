@@ -25,6 +25,7 @@ from dotmac_kernel.testing import (
 from vendor_cp.assembly import build_spec
 from vendor_cp.deploy_agent import runtime
 from vendor_cp.deploy_agent.contracts import ContractError, read_json
+from vendor_cp.deployment import candidate_compose_inputs
 from vendor_cp.deployment import cp_transition_host as module
 
 KERNEL_ENVELOPE_KEYS = {"code", "message", "details", "request_id"}
@@ -80,9 +81,12 @@ def test_kernel_is_the_pinned_a100_the_target_image_runs():
     assert version("dotmac-kernel") == "0.1.0a100"
 
 
-def test_test_host_is_the_probes_ready_host():
+def test_probe_host_is_the_pinned_production_root_domain():
+    # The test serves under the CI root domain (settings), so equality with the
+    # probe's Host is bound at its production source instead.
     default = module.CpTransitionHostConfig.__dataclass_fields__["ready_host"].default
-    assert settings.platform_root_domain == default
+    pinned = candidate_compose_inputs._REQUIRED_LITERAL["PLATFORM_ROOT_DOMAIN"]
+    assert default == pinned == "platform.dotmac.io"
 
 
 def test_empty_ledger_404_is_the_admitted_kernel_envelope(client, monkeypatch):
