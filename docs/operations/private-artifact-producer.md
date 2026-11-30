@@ -1,13 +1,16 @@
-# Reviewed private artifact producer — normal-input source preparation
+# Reviewed private artifact producer — normal inputs
 
 <!-- kernel-pin: snapshot -->
 
-This baseline handoff records the reviewed source of 29 November 2026.
-A later dependency-pair decision must refresh its explicit profile and evidence.
-
-The finite operator route is live and its merge/main-CI evidence is recorded in
-`ci-bootstrap.md`. Normal producer activation is still held. Source tests cannot
-prove GitHub environment restrictions, token custody or a live registry request.
+The version-1 baseline records the reviewed source of 29 November 2026.
+The normal route qualified on 30 November with producer run `46390528569`,
+artifact `15363990345` and attempt 2 of main CI `46275247942`; all six consumers
+and eight required contexts passed. The finite approval variable was retired
+after independent acceptance; `ci-bootstrap.md` preserves its earlier history.
+Source tests alone cannot prove environment restrictions, custody or registry
+requests. A later dependency-pair decision needs a new explicit profile and
+evidence; the compatibility contract is
+`control-a18-input-transition-2026-11-30.md`.
 
 `private-artifact-produce.yml` is a main-only dispatch with the literal
 `dependency-bundle` environment. That environment must enforce the selected
@@ -15,8 +18,8 @@ branch **main only**, required review and self-review policy as supported, befor
 credential delivery. A workflow guard is defence in depth: a branch supplies its
 own dispatch workflow bytes, so source checks alone cannot protect a token.
 No repository/organization token fallback is allowed. The dedicated account is
-`cp-bundle-reader`; a bounded prior read/revoke proof exists, but it grants no
-standing-token or new dispatch authority.
+`cp-bundle-reader`; the live qualification used an explicitly approved standing
+environment reader. A prior receipt never authorizes a new issuance or dispatch.
 
 Trusted CP main imports the Workspace binder at immutable revision
 `baa69b8291d77897553694c359bd8bb9906915ea` after checking its exact source hash.
@@ -25,7 +28,7 @@ the head before and after retrieval. Candidate code, build backends and package
 installation never run in the credentialed job. The fixed historical checkout
 `348c31315efaaca9ea23ea7c025d137a3afaad74` supplies only its verified pair as data.
 
-The current normal-input profile admits only the existing a17 manifest
+The frozen version-1 normal-input interpretation admits the a17 manifest
 `57eb78949f1b652614ba0670a09a9d6814d4149d2f61c4e403d1a6b50d3d9e78`
 and historical manifest
 `06f21ab12967c387af5f9792530cfc66c7b590cfeedd75ff6e1450dcfd7f75db`,
@@ -36,7 +39,7 @@ The existing transfer owner freshly acquires those files and the separately
 reviewed a99 wheel/sdist pair. The existing kernel-floor owner derives a99 from
 both full fresh kernel pages; unexpected index movement refuses.
 
-The uploaded artifact contains `normal-inputs.json` and exactly 27 data files:
+A version-1 artifact contains `normal-inputs.json` and exactly 27 data files:
 sixteen archives, seven unfiltered upstream pages and the two dependency pairs.
 The manifest binds every size/hash and the existing receipt's repository,
 reviewed PR/head, binder revision/hash, trusted main SHA, workflow ref/SHA/file
@@ -59,9 +62,13 @@ validated artifact-storage redirect; bounded extraction refuses duplicates,
 unsafe names/types, unexpected files and changed bytes. The actual consumer
 checkout must match the reviewed head/event relationship before extraction.
 
+The compatibility source adds a closed version-2 definition for the reviewed
+a18 pair and historical a17 archives. Its 30-member format, source/profile
+transition and refusal matrix are specified in the dated transition contract.
+The existing version-1 profile remains admissible while runtime pins stay put.
+
 Source acceptance requires negative metadata/archive/identity/credential tests,
-shared-installer restoration checks and every ordinary hosted gate. Live
-activation then requires a reviewed packet for the main-restricted environment,
-dedicated credential custody, alternate-ref refusal, one producer dispatch and
-all six admitted consumers. Publication remains unconditionally held. Retire
-the finite route only after that evidence; separately admit and requalify a18.
+shared-installer restoration checks and every ordinary hosted gate. A new a18
+producer dispatch and public upload still require their exact reviewed packet;
+the earlier one-run approval is consumed. Qualify its new profile and all six
+consumers before accepting a18. Publication remains unconditionally held.
