@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
 from typing import Any
 
 import pytest
-from conformance import openbao_support as support
+
+_SUPPORT_PATH = Path(__file__).resolve().parents[2] / "conformance/openbao_support.py"
+_SUPPORT_SPEC = importlib.util.spec_from_file_location(
+    "_openbao_support_unit_fixture", _SUPPORT_PATH
+)
+assert _SUPPORT_SPEC is not None and _SUPPORT_SPEC.loader is not None
+support = importlib.util.module_from_spec(_SUPPORT_SPEC)
+_SUPPORT_SPEC.loader.exec_module(support)
 
 ACCESSOR = "synthetic-accessor"
 ABSENT = (400, {"errors": ["1 error occurred:\n\t* invalid accessor\n\n"]})
