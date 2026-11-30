@@ -65,23 +65,30 @@ acquire the actual registry bytes before a new normal profile can be accepted.
 
 ## Ordered acceptance and authority
 
-1. Qualify this compatibility source using the already accepted a17 profile.
-   Runtime dependencies, the old normal interpretation and finite constants stay
-   unchanged. Main merge remains subject to the recorded CP149 freeze and exact
-   reviewed merge authority.
-2. Prepare the integrated candidate on its own branch, preserving the certified
-   Foundation source mapping and signed E5 record. The signature certifies its
-   named Foundation files; it is not a signature over a newly integrated CP tree.
-3. After exact source/dispatch/public-visibility approval, run the existing
-   protected-main producer against the reviewed candidate manifest and lock.
-   Candidate code and build backends never execute in the credentialed job.
-   Fresh full raw index metadata is part of the public artifact; a previous
+1. Obtain a fresh **v1** normal bundle bound to this compatibility PR's exact
+   reviewed number and head. Identical dependency bytes do not make the old
+   profile reusable: admission also checks that PR/head relationship. Existing
+   accepted bytes may support explicitly labelled fixture tests, which do not
+   prove admission of the current checkout. Qualify required CI in a bounded
+   temporary profile window and restore the current-main profile afterward.
+2. Main merge remains subject to the recorded CP149 freeze and exact reviewed
+   merge authority. A later approved non-squash merge must carry the exact
+   reviewed head as its second parent and use the corresponding profile for its
+   main-push checks. A successor head needs a fresh binding.
+3. Prepare the integrated a18 candidate on its own branch, preserving the
+   certified Foundation source mapping and signed E5 record. The signature
+   certifies its named Foundation files, not a newly integrated CP tree.
+4. After exact source/dispatch/public-visibility approval, run the existing
+   protected-main producer against the reviewed candidate manifest and lock to
+   obtain its **v2** bundle. Candidate code and build backends never execute in
+   the credentialed job. Fresh full raw index metadata is public; a previous
    artifact's publication approval does not authorize another upload.
-4. Admit the exact new artifact/profile, then qualify both compatibility-main
-   and the integrated a18 candidate. Retain actual installed-version proof,
-   original-pair restoration on success/failure, all required contexts, image
-   provenance and the existing native acceptance battery.
-5. Candidate merge and exact-image acceptance precede any separate publication
+5. Qualify the integrated a18 checkout with that exact profile, actual installed
+   versions, original-pair restoration, all required contexts and the existing
+   image/native battery. A candidate-bound profile does not admit an older main
+   checkout. Testing v2 installation into an a17 fixture proves installer
+   compatibility only; it cannot substitute for normal checkout admission.
+6. Candidate merge and exact-image acceptance precede any separate publication
    or deployment approval. The unconditional production-image hold stays in place.
 
 Before a profile switch, retain the existing profile if this transition stops.

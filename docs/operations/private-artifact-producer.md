@@ -8,8 +8,8 @@ artifact `15363990345` and attempt 2 of main CI `46275247942`; all six consumers
 and eight required contexts passed. The finite approval variable was retired
 after independent acceptance; `ci-bootstrap.md` preserves its earlier history.
 Source tests alone cannot prove environment restrictions, custody or registry
-requests. A later dependency-pair decision needs a new explicit profile and
-evidence; the compatibility contract is
+requests. Every reviewed PR/head needs its own explicit profile and evidence, even when
+dependency bytes are identical; the compatibility contract is
 `control-a18-input-transition-2026-11-30.md`.
 
 `private-artifact-produce.yml` is a main-only dispatch with the literal
@@ -65,7 +65,8 @@ checkout must match the reviewed head/event relationship before extraction.
 The compatibility source adds a closed version-2 definition for the reviewed
 a18 pair and historical a17 archives. Its 30-member format, source/profile
 transition and refusal matrix are specified in the dated transition contract.
-The existing version-1 profile remains admissible while runtime pins stay put.
+Existing version-1 bundles remain understood; a profile still binds its exact
+reviewed PR/head.
 
 Source acceptance requires negative metadata/archive/identity/credential tests,
 shared-installer restoration checks and every ordinary hosted gate. A new a18
