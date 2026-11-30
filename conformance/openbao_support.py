@@ -175,7 +175,9 @@ class _Kit:
         status, payload = self.bao.call(
             "POST", "auth/token/lookup-accessor", {"accessor": accessor}
         )
-        if status == 400 and payload == {"errors": ["invalid accessor"]}:
+        if status == 400 and payload == {
+            "errors": ["1 error occurred:\n\t* invalid accessor\n\n"]
+        }:
             return True
         assert status == 200, "OpenBao accessor absence lookup failed"
         assert (

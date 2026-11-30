@@ -8,7 +8,7 @@ import pytest
 from conformance import openbao_support as support
 
 ACCESSOR = "synthetic-accessor"
-ABSENT = (400, {"errors": ["invalid accessor"]})
+ABSENT = (400, {"errors": ["1 error occurred:\n\t* invalid accessor\n\n"]})
 
 
 def metadata(uses: int = -1) -> tuple[int, dict[str, Any]]:
@@ -76,6 +76,28 @@ def test_wait_proves_precise_absence_with_only_accessor_lookups(
 @pytest.mark.parametrize(
     "response",
     [
+        (400, {"errors": ["invalid accessor"]}),
+        (400, {"errors": ["1 error occurred:\n\t* permission denied\n\n"]}),
+        (400, {"errors": ["1 error occurred:\n\t* token not found\n\n"]}),
+        (400, {"errors": ["2 errors occurred:\n\t* invalid accessor\n\n"]}),
+        (
+            400,
+            {
+                "errors": [
+                    "2 errors occurred:\n\t* invalid accessor\n\t* another error\n\n"
+                ]
+            },
+        ),
+        (400, {"errors": [ABSENT[1]["errors"][0], "permission denied"]}),
+        (400, {"errors": ["0 errors occurred:\n\t* invalid accessor\n\n"]}),
+        (400, {"errors": ["01 error occurred:\n\t* invalid accessor\n\n"]}),
+        (400, {"errors": ["1 error occurred:\n\t* invalid accessor\n\ntrailing text"]}),
+        (400, {"errors": ["1 error occurred:\n\t* invalid accessor\n"]}),
+        (400, {"errors": ["1 error occurred:\n * invalid accessor\n\n"]}),
+        (400, {**ABSENT[1], "data": {}}),
+        (400, {**ABSENT[1], "warnings": []}),
+        (403, ABSENT[1]),
+        (500, ABSENT[1]),
         (400, {"errors": ["token not found"]}),
         (400, {"errors": ["missing accessor"]}),
         (400, {"errors": ["invalid accessor", "another error"]}),
