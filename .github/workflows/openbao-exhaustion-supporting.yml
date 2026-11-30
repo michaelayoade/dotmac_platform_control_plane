@@ -21,11 +21,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: d84be6309a1b6591ebb4fd6d697210153f05a2e5
+          ref: 57003847153216f5e0376024e1368c8ae4779dcd
           fetch-depth: 0
           persist-credentials: false
       - name: Verify exact repaired source
-        run: test "$(git rev-parse HEAD)" = d84be6309a1b6591ebb4fd6d697210153f05a2e5
+        run: test "$(git rev-parse HEAD)" = 57003847153216f5e0376024e1368c8ae4779dcd
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -73,7 +73,7 @@ jobs:
           origin = {'schema':owner.ORIGIN_SCHEMA,'profile':profile,'repository':owner.REPOSITORY,'checkout_head':source,'reviewed_head':'ecfeed3fb2fe978614dc12c9c78cc0ff7b54bfb5','archive_sha256':artifact['digest'][7:],'normal_producer_admission':True}
           (out/'normal-origin.json').write_text(json.dumps(origin))
           owner.verify_inputs(out)
-          pathlib.Path('supporting-input-fixture.json').write_text(json.dumps({'purpose':'supporting source tests with admitted dependency fixture','source_under_test':'d84be6309a1b6591ebb4fd6d697210153f05a2e5','fixture_producer_profile':profile,'fixture_archive_sha256':artifact['digest'][7:],'actual_checkout_admission':False,'production_authority':False},sort_keys=True,indent=2)+'\n')
+          pathlib.Path('supporting-input-fixture.json').write_text(json.dumps({'purpose':'supporting source tests with admitted dependency fixture','source_under_test':'57003847153216f5e0376024e1368c8ae4779dcd','fixture_producer_profile':profile,'fixture_archive_sha256':artifact['digest'][7:],'actual_checkout_admission':False,'production_authority':False},sort_keys=True,indent=2)+'\n')
           FIXTURE
 
       # `docker-compose.test.yml` already mounts `init-roles.sh` -- the real
