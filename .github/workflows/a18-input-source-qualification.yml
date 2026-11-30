@@ -14,11 +14,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 4f540b0479d27617585061a54ecae0a8bc3362f3
+          ref: 6a0f9d8a8bf6bff1c04ad383d2019d9ce7b5bc79
           fetch-depth: 0
           persist-credentials: false
       - name: Verify the tested source
-        run: test "$(git rev-parse HEAD)" = 4f540b0479d27617585061a54ecae0a8bc3362f3
+        run: test "$(git rev-parse HEAD)" = 6a0f9d8a8bf6bff1c04ad383d2019d9ce7b5bc79
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: "3.12"
@@ -66,7 +66,7 @@ jobs:
           origin = {'schema':owner.ORIGIN_SCHEMA,'profile':profile,'repository':owner.REPOSITORY,'checkout_head':source,'reviewed_head':'ecfeed3fb2fe978614dc12c9c78cc0ff7b54bfb5','archive_sha256':artifact['digest'][7:],'normal_producer_admission':True}
           (out/'normal-origin.json').write_text(json.dumps(origin))
           owner.verify_inputs(out)
-          pathlib.Path('supporting-input-fixture.json').write_text(json.dumps({'purpose':'supporting source tests with admitted dependency fixture','source_under_test':'4f540b0479d27617585061a54ecae0a8bc3362f3','fixture_producer_profile':profile,'fixture_archive_sha256':artifact['digest'][7:],'actual_checkout_admission':False,'production_authority':False},sort_keys=True,indent=2)+'\n')
+          pathlib.Path('supporting-input-fixture.json').write_text(json.dumps({'purpose':'supporting source tests with admitted dependency fixture','source_under_test':'6a0f9d8a8bf6bff1c04ad383d2019d9ce7b5bc79','fixture_producer_profile':profile,'fixture_archive_sha256':artifact['digest'][7:],'actual_checkout_admission':False,'production_authority':False},sort_keys=True,indent=2)+'\n')
           FIXTURE
       - name: Install the fixture using the source under test
         run: '"$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/normal_private_inputs.py install --inputs "$RUNNER_TEMP/supporting-input-fixture"'
@@ -75,7 +75,7 @@ jobs:
           set -euo pipefail
           poetry run ruff check scripts/normal_private_inputs.py scripts/normal_private_producer.py scripts/warm_reviewed_private_artifacts.py tests/architecture/test_normal_private_inputs.py tests/architecture/test_normal_private_producer.py tests/architecture/test_private_artifact_producer.py tests/architecture/test_ci_bootstrap_artifacts.py
           poetry run ruff format --check scripts/normal_private_inputs.py scripts/normal_private_producer.py scripts/warm_reviewed_private_artifacts.py tests/architecture/test_normal_private_inputs.py tests/architecture/test_normal_private_producer.py tests/architecture/test_private_artifact_producer.py tests/architecture/test_ci_bootstrap_artifacts.py
-          poetry run pytest -q tests/architecture/test_normal_private_inputs.py tests/architecture/test_normal_private_producer.py tests/architecture/test_private_artifact_producer.py tests/architecture/test_ci_bootstrap_artifacts.py tests/architecture/test_ci_bootstrap_wiring.py --junitxml=supporting-input-tests.xml -o junit_family=xunit1
+          poetry run pytest -q tests/architecture/test_normal_private_inputs.py tests/architecture/test_normal_private_producer.py tests/architecture/test_private_artifact_producer.py tests/architecture/test_ci_bootstrap_artifacts.py tests/architecture/test_ci_bootstrap_wiring.py tests/architecture/test_kernel_floor.py::test_a_snapshot_premise_is_checkable_where_the_rule_claims_one --junitxml=supporting-input-tests.xml -o junit_family=xunit1
       - name: Retain supporting evidence only
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
