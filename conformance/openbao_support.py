@@ -14,6 +14,7 @@ import json
 import os
 import socket
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,9 +33,9 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedire
 
 class OpenBao:
     def __init__(self, address: str, root_token: str) -> None:
-        assert address.startswith(
-            ("http://127.0.0.1:", "http://localhost:")
-        ), "the disposable OpenBao must be on loopback"
+        assert address.startswith(("http://127.0.0.1:", "http://localhost:")), (
+            "the disposable OpenBao must be on loopback"
+        )
         self.address = address.rstrip("/")
         self._root = root_token
 
@@ -171,10 +172,39 @@ class _Kit:
         self.bao.must("POST", "auth/token/revoke-accessor", {"accessor": accessor})
 
     def accessor_is_gone(self, accessor: str) -> bool:
-        status, _ = self.bao.call(
+        status, payload = self.bao.call(
             "POST", "auth/token/lookup-accessor", {"accessor": accessor}
         )
-        return status >= 400
+        if status == 400 and payload == {"errors": ["invalid accessor"]}:
+            return True
+        assert status == 200, "OpenBao accessor absence lookup failed"
+        assert isinstance(payload, dict) and "errors" not in payload, (
+            "OpenBao accessor lookup envelope malformed"
+        )
+        data = payload.get("data")
+        assert (
+            isinstance(data, dict)
+            and data.get("accessor") == accessor
+            and data.get("id") == ""
+            and type(data.get("num_uses")) is int
+            and data["num_uses"] >= -1
+        ), "OpenBao accessor lookup metadata malformed"
+        return False
+
+    def wait_accessor_gone(self, accessor: str) -> None:
+        """Prove an exhausted token's accessor disappears; never revoke it here.
+
+        OpenBao 2.5.3 marks the last use pending and schedules lazy revocation.
+        Lookup may still return metadata with num_uses=-1 during that interval.
+        Only the precise absent-accessor response proves cleanup completed.
+        The polling budget is five seconds; each HTTP call retains its existing
+        ten-second transport timeout, so an in-flight read may finish later.
+        """
+        deadline = time.monotonic() + 5.0
+        while not self.accessor_is_gone(accessor):
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, "OpenBao exhausted accessor remained present"
+            time.sleep(min(0.05, remaining))
 
     def root_sign(self, name: str, message: bytes, **extra: Any) -> bytes:
         import base64
