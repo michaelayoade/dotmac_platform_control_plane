@@ -1,0 +1,46 @@
+name: Disposable OpenBao exact HTTP diagnostic
+on:
+  push:
+    branches: [validation/cp-openbao-http-diagnostic-20261130]
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Probe only a synthetic nonexistent accessor on pinned disposable OpenBao
+        run: |
+          set -euo pipefail
+          image='openbao/openbao@sha256:fdc6da21ca6963560c32336fd7feb9cf2d5e52668f1a1647205a4b41171f0806'
+          token="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          echo "::add-mask::${token}"
+          trap 'docker rm -f cp-openbao-diagnostic >/dev/null 2>&1 || true' EXIT
+          docker pull "$image"
+          docker run -d --name cp-openbao-diagnostic --cap-add=IPC_LOCK -p 127.0.0.1:18200:8200 -e BAO_DEV_ROOT_TOKEN_ID="$token" -e BAO_DEV_LISTEN_ADDRESS=0.0.0.0:8200 "$image" server -dev
+          export DIAGNOSTIC_EPHEMERAL_TOKEN="$token"
+          python3 - <<'PYTHON'
+          import urllib.request,urllib.error,json,time,os,pathlib
+          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          for _ in range(30):
+              try:
+                  with opener.open('http://127.0.0.1:18200/v1/sys/health',timeout=2) as r: health=json.load(r)
+                  break
+              except (OSError,urllib.error.HTTPError):time.sleep(0.5)
+          assert health['version']=='2.5.3'
+          req=urllib.request.Request('http://127.0.0.1:18200/v1/auth/token/lookup-accessor',data=json.dumps({'accessor':'SYNTHETIC-NONEXISTENT-ACCESSOR'}).encode(),headers={'X-Vault-Token':os.environ['DIAGNOSTIC_EPHEMERAL_TOKEN'],'Content-Type':'application/json'},method='POST')
+          try:
+              with opener.open(req,timeout=5) as r:status=r.status;payload=json.load(r)
+          except urllib.error.HTTPError as e:status=e.code;payload=json.loads(e.read(4096))
+          result={'scope':'pinned disposable OpenBao synthetic nonexistent accessor only','version':health['version'],'status':status,'payload':payload}
+          pathlib.Path('openbao-http-diagnostic.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps(result))
+          PYTHON
+          unset DIAGNOSTIC_EPHEMERAL_TOKEN token
+      - name: Retain nonsecret synthetic diagnostic
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: openbao-http-diagnostic-${{ github.run_id }}
+          path: openbao-http-diagnostic.json
+          if-no-files-found: error
+          retention-days: 30
