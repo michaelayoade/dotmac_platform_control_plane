@@ -33,9 +33,9 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedire
 
 class OpenBao:
     def __init__(self, address: str, root_token: str) -> None:
-        assert address.startswith(("http://127.0.0.1:", "http://localhost:")), (
-            "the disposable OpenBao must be on loopback"
-        )
+        assert address.startswith(
+            ("http://127.0.0.1:", "http://localhost:")
+        ), "the disposable OpenBao must be on loopback"
         self.address = address.rstrip("/")
         self._root = root_token
 
@@ -178,9 +178,9 @@ class _Kit:
         if status == 400 and payload == {"errors": ["invalid accessor"]}:
             return True
         assert status == 200, "OpenBao accessor absence lookup failed"
-        assert isinstance(payload, dict) and "errors" not in payload, (
-            "OpenBao accessor lookup envelope malformed"
-        )
+        assert (
+            isinstance(payload, dict) and "errors" not in payload
+        ), "OpenBao accessor lookup envelope malformed"
         data = payload.get("data")
         assert (
             isinstance(data, dict)
