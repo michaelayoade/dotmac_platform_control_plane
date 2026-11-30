@@ -40,7 +40,9 @@ def regular(path: Path) -> None:
     )
 
 
-def pair_bytes(path: Path, expected_manifest: str) -> tuple[bytes, bytes]:
+def pair_bytes(
+    path: Path, expected_manifest: str, expected_lock: str | None = None
+) -> tuple[bytes, bytes]:
     require(path.is_dir() and not path.is_symlink(), "pair directory unavailable")
     manifest, lock = path / "pyproject.toml", path / "poetry.lock"
     regular(manifest)
@@ -48,20 +50,28 @@ def pair_bytes(path: Path, expected_manifest: str) -> tuple[bytes, bytes]:
     data = manifest.read_bytes(), lock.read_bytes()
     require(
         owner.sha256_hex(data[0]) == expected_manifest
-        and owner.sha256_hex(data[1]) == baseline.LOCK_SHA256,
+        and owner.sha256_hex(data[1]) == (expected_lock or baseline.LOCK_SHA256),
         "normal producer pair is outside the current/historical baseline",
     )
     return data
 
 
-def reviewed_archives() -> dict[str, str]:
+def reviewed_archives(baseline_id: str | None = None) -> dict[str, str]:
     """Reuse reviewed immutable archive hashes, never bootstrap artifact bytes."""
+    members = (
+        baseline.normal_definition(baseline_id)["files"]
+        if baseline_id is not None
+        else baseline.BOOTSTRAP_MEMBERS
+    )
     found = {
         Path(name).name: value[0]
-        for name, value in baseline.BOOTSTRAP_MEMBERS.items()
+        for name, value in members.items()
         if name.startswith("files/")
     }
-    require(len(found) == 16, "reviewed sixteen-archive closure unavailable")
+    require(
+        len(found) == (18 if baseline_id is not None else 16),
+        "reviewed sixteen-archive closure unavailable",
+    )
     return found
 
 
@@ -127,17 +137,35 @@ def acquire(snapshot: Path, historical: Path, out: Path, pr: str, head: str) -> 
         not out.exists() and not out.is_symlink(),
         "normal producer output must be fresh",
     )
-    current_pair = pair_bytes(snapshot, CURRENT_MANIFEST)
+    regular(snapshot / "pyproject.toml")
+    selected = (
+        baseline.NORMAL_A18_ID
+        if owner.sha256_hex((snapshot / "pyproject.toml").read_bytes())
+        == baseline.NORMAL_A18_MANIFEST
+        else None
+    )
+    definition = baseline.normal_definition(selected) if selected is not None else None
+    current_manifest = (
+        definition["manifest"] if definition is not None else CURRENT_MANIFEST
+    )
+    current_lock = (
+        definition["lock"] if definition is not None else baseline.LOCK_SHA256
+    )
+    current_pair = pair_bytes(snapshot, current_manifest, current_lock)
     historical_pair = pair_bytes(historical, HISTORICAL_MANIFEST)
-    _, locked = baseline.closed_plan(*current_pair)
-    all_archives = reviewed_archives()
+    _, locked = (
+        baseline.normal_closed_plan(*current_pair)
+        if selected is not None
+        else baseline.closed_plan(*current_pair)
+    )
+    all_archives = reviewed_archives(selected)
     extra = {
-        name: digest
-        for name, digest in all_archives.items()
-        if owner.artifact_belongs_to(name, owner.KERNEL, EXCLUDED_KERNEL)
+        name: digest for name, digest in all_archives.items() if name not in locked
     }
     require(
-        len(locked) == 14 and len(extra) == 2 and locked | extra == all_archives,
+        len(locked) == 14
+        and len(extra) == (4 if selected is not None else 2)
+        and locked | extra == all_archives,
         "reviewed archive plan differs from bound baseline",
     )
     # baseline.acquire pops this from the environment before any curl. Retain it
@@ -148,7 +176,12 @@ def acquire(snapshot: Path, historical: Path, out: Path, pr: str, head: str) -> 
     ) as temporary:
         private = Path(temporary)
         acquired = private / "baseline"
-        baseline.acquire(snapshot, acquired, pr, head)
+        if selected is None:
+            baseline.acquire(snapshot, acquired, pr, head)
+        else:
+            baseline.acquire(
+                snapshot, acquired, pr, head, plan_validator=baseline.normal_closed_plan
+            )
         require(
             "FORGEJO_BUNDLE_READ_TOKEN" not in os.environ,
             "baseline acquirer did not remove the credential environment",
@@ -168,13 +201,26 @@ def acquire(snapshot: Path, historical: Path, out: Path, pr: str, head: str) -> 
         supplemental = private / "excluded"
         with baseline.private_reader(credential):
             result = owner.acquire(
-                {owner.KERNEL: EXCLUDED_KERNEL}, supplemental, expected_artifacts=extra
+                {
+                    owner.KERNEL: EXCLUDED_KERNEL,
+                    **(
+                        {
+                            "dotmac-deployment-control": baseline.PRIVATE[
+                                "dotmac-deployment-control"
+                            ]
+                        }
+                        if selected is not None
+                        else {}
+                    ),
+                },
+                supplemental,
+                expected_artifacts=extra,
             )
         require(result == extra, "supplemental acquired digest record changed")
         verify_archives(supplemental / "files", extra)
         derive_excluded(supplemental / "pages" / (owner.KERNEL + ".html"))
         require(
-            pair_bytes(snapshot, CURRENT_MANIFEST) == current_pair
+            pair_bytes(snapshot, current_manifest, current_lock) == current_pair
             and pair_bytes(historical, HISTORICAL_MANIFEST) == historical_pair,
             "source pair changed during acquisition",
         )
@@ -207,9 +253,15 @@ def acquire(snapshot: Path, historical: Path, out: Path, pr: str, head: str) -> 
             for lane in ("bootstrap-main", "historical")
             for name in ("pyproject.toml", "poetry.lock")
         }
-        require(len(expected) == 27, "normal data closure is not twenty-seven files")
+        require(
+            len(expected) == (29 if selected is not None else 27),
+            "normal data closure is not twenty-seven files",
+        )
         manifest = {
-            "schema": PROFILE_SCHEMA,
+            "schema": "dotmac.cp-private-inputs/2"
+            if selected is not None
+            else PROFILE_SCHEMA,
+            **({"baseline_id": selected} if selected is not None else {}),
             "binding": binding,
             "excluded_kernel": EXCLUDED_KERNEL,
             "files": data_inventory(staged, expected),
@@ -257,7 +309,13 @@ def main() -> int:
             and args.historical is None
             and args.out is None
         ):
-            baseline.bind(args.tooling, args.snapshot, pr, head)
+            baseline.bind(
+                args.tooling,
+                args.snapshot,
+                pr,
+                head,
+                plan_validator=baseline.normal_closed_plan,
+            )
         elif (
             args.operation == "acquire"
             and args.historical is not None

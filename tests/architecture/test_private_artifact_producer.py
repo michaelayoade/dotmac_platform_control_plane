@@ -471,3 +471,30 @@ def test_receipt_binds_actual_producer_workflow_file(
     assert receipt["workflow-file-sha256"] == owner.sha256_hex(
         (ROOT / producer.PRODUCER_PATH).read_bytes()
     )
+
+
+def test_named_a18_closed_plan_is_separate_from_legacy_default(
+    pair: tuple[bytes, bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy_manifest, legacy_lock = pair
+    manifest = legacy_manifest.replace(b"0.1.0a17", b"0.1.0a18")
+    lock = legacy_lock.replace(b"0.1.0a17", b"0.1.0a18")
+    definition = dict(producer.normal_definition(producer.NORMAL_A18_ID))
+    definition.update(manifest=owner.sha256_hex(manifest), lock=owner.sha256_hex(lock))
+    monkeypatch.setattr(
+        producer, "NORMAL_BASELINES", {producer.NORMAL_A18_ID: definition}
+    )
+    plan, archives = producer.closed_plan(
+        manifest, lock, baseline_id=producer.NORMAL_A18_ID
+    )
+    assert plan == producer.NORMAL_A18_PRIVATE
+    assert len(archives) == 14
+    assert all("0.1.0a17" not in name for name in archives)
+    with pytest.raises(owner.Refusal):
+        producer.closed_plan(manifest, lock)
+    for current, frozen in ((manifest, legacy_lock), (legacy_manifest, lock)):
+        with pytest.raises(owner.Refusal):
+            producer.closed_plan(current, frozen, baseline_id=producer.NORMAL_A18_ID)
+    with pytest.raises(owner.Refusal):
+        producer.closed_plan(legacy_manifest, legacy_lock, baseline_id="unknown")
+    assert producer.closed_plan(legacy_manifest, legacy_lock)[0] == producer.PRIVATE

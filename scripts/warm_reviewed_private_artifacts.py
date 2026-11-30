@@ -31,6 +31,7 @@ import zipfile
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import kernel_lock as owner
@@ -188,6 +189,69 @@ BOOTSTRAP_MEMBERS = {
 }
 
 
+# Normal producer definitions are independent of the frozen operator bootstrap.
+NORMAL_A18_ID = "control-a18-kernel-a100"
+NORMAL_A18_MANIFEST = "ae8a173e7926fee19d8d04d294eaf45f0638ff14e2c83659229f42811526658f"
+NORMAL_A18_LOCK = "600ce77f0e7981656428de11f84f6b36d2e469773c1fed919a335ab06c98da66"
+NORMAL_A18_PRIVATE = MappingProxyType(
+    {**PRIVATE, "dotmac-deployment-control": "0.1.0a18"}
+)
+NORMAL_A18_FILES = MappingProxyType(
+    {
+        **{
+            name: value
+            for name, value in BOOTSTRAP_MEMBERS.items()
+            if name.startswith(("files/", "pairs/"))
+        },
+        "files/dotmac_deployment_control-0.1.0a18-py3-none-any.whl": (
+            "a3d297c819da2a5fda8a6656060d68e20c3a67e09a327eefb30c0c93aec7eced",
+            477240,
+        ),
+        "files/dotmac_deployment_control-0.1.0a18.tar.gz": (
+            "681291a1951d6b3927b5235f53d1e0125f7f645549f541610be5b3a3a87ab590",
+            432979,
+        ),
+        "pairs/bootstrap-main/pyproject.toml": (NORMAL_A18_MANIFEST, 19325),
+        "pairs/bootstrap-main/poetry.lock": (NORMAL_A18_LOCK, 155781),
+    }
+)
+NORMAL_BASELINES = MappingProxyType(
+    {
+        NORMAL_A18_ID: MappingProxyType(
+            {
+                "manifest": NORMAL_A18_MANIFEST,
+                "lock": NORMAL_A18_LOCK,
+                "private": NORMAL_A18_PRIVATE,
+                "files": NORMAL_A18_FILES,
+            }
+        )
+    }
+)
+
+
+def normal_definition(baseline_id: str) -> Any:
+    if not isinstance(baseline_id, str) or baseline_id not in NORMAL_BASELINES:
+        raise owner.Refusal("unknown normal baseline")
+    return NORMAL_BASELINES[baseline_id]
+
+
+def normal_baseline_id(manifest: bytes, lock: bytes) -> str | None:
+    if (owner.sha256_hex(manifest), owner.sha256_hex(lock)) == (
+        NORMAL_A18_MANIFEST,
+        NORMAL_A18_LOCK,
+    ):
+        return NORMAL_A18_ID
+    closed_plan(manifest, lock)
+    return None
+
+
+def normal_closed_plan(
+    manifest: bytes, lock: bytes
+) -> tuple[dict[str, str], dict[str, str]]:
+    selected = normal_baseline_id(manifest, lock)
+    return closed_plan(manifest, lock, baseline_id=selected)
+
+
 def load_binder(tooling: Path) -> Any:
     """Hash before import: never load a sibling or a candidate's helper."""
     path = tooling / "scripts" / "warm_reviewed_wheelhouse.py"
@@ -203,15 +267,21 @@ def load_binder(tooling: Path) -> Any:
     return module
 
 
-def closed_plan(manifest: bytes, lock: bytes) -> tuple[dict[str, str], dict[str, str]]:
+def closed_plan(
+    manifest: bytes, lock: bytes, *, baseline_id: str | None = None
+) -> tuple[dict[str, str], dict[str, str]]:
     """Validate RAW identities before the owner's dictionary-based comparison.
 
-    This source draft accepts only two explicitly reviewed manifest byte strings
-    paired with one lock. No dependency movement or unpublished version is admitted.
+    The default retains the reviewed a17 manifest/lock tuples. A named normal
+    baseline selects another exact pair and private closure from trusted source.
     """
+    definition = normal_definition(baseline_id) if baseline_id is not None else None
+    private = definition["private"] if definition is not None else PRIVATE
+    manifests = {definition["manifest"]} if definition is not None else MANIFEST_SHA256S
+    lock_hash = definition["lock"] if definition is not None else LOCK_SHA256
     if (
-        owner.sha256_hex(manifest) not in MANIFEST_SHA256S
-        or owner.sha256_hex(lock) != LOCK_SHA256
+        owner.sha256_hex(manifest) not in manifests
+        or owner.sha256_hex(lock) != lock_hash
     ):
         raise owner.Refusal("pair is outside the reviewed baseline")
     try:
@@ -234,14 +304,14 @@ def closed_plan(manifest: bytes, lock: bytes) -> tuple[dict[str, str], dict[str,
         for name, value in dependencies.items():
             if isinstance(value, dict) and "source" in value:
                 if (
-                    name not in PRIVATE
+                    name not in private
                     or name in declared
                     or value.get("source") != owner.INDEX_SOURCE_NAME
-                    or value.get("version") != PRIVATE[name]
+                    or value.get("version") != private[name]
                 ):
                     raise owner.Refusal("private manifest identity mismatch")
                 declared[name] = value["version"]
-    if declared != PRIVATE:
+    if declared != private:
         raise owner.Refusal("manifest private package set mismatch")
 
     locked: dict[str, str] = {}
@@ -257,11 +327,11 @@ def closed_plan(manifest: bytes, lock: bytes) -> tuple[dict[str, str], dict[str,
             raise owner.Refusal("duplicate or aliased raw lock identity")
         seen_names.add(normal)
         source = entry.get("source")
-        if name not in PRIVATE:
+        if name not in private:
             if source is not None:
                 raise owner.Refusal("unexpected sourced lock package")
             continue
-        if entry.get("version") != PRIVATE[name] or source != {
+        if entry.get("version") != private[name] or source != {
             "type": "legacy",
             "url": owner.INDEX_URL,
             "reference": owner.INDEX_SOURCE_NAME,
@@ -270,8 +340,8 @@ def closed_plan(manifest: bytes, lock: bytes) -> tuple[dict[str, str], dict[str,
         locked[name] = entry["version"]
         files = entry.get("files")
         expected_names = {
-            f"{name.replace('-', '_')}-{PRIVATE[name]}-py3-none-any.whl",
-            f"{name.replace('-', '_')}-{PRIVATE[name]}.tar.gz",
+            f"{name.replace('-', '_')}-{private[name]}-py3-none-any.whl",
+            f"{name.replace('-', '_')}-{private[name]}.tar.gz",
         }
         if not isinstance(files, list) or len(files) != 2:
             raise owner.Refusal("private lock must retain wheel and sdist")
@@ -295,10 +365,10 @@ def closed_plan(manifest: bytes, lock: bytes) -> tuple[dict[str, str], dict[str,
             artifacts[filename] = digest.removeprefix("sha256:")
         if raw_names != expected_names:
             raise owner.Refusal("private wheel/sdist pair mismatch")
-    if locked != PRIVATE or len(artifacts) != 14:
+    if locked != private or len(artifacts) != 14:
         raise owner.Refusal("private lock package set mismatch")
-    plan = owner.acquisition_plan(manifest_doc, lock_doc, PRIVATE[owner.KERNEL])
-    if plan != PRIVATE:
+    plan = owner.acquisition_plan(manifest_doc, lock_doc, private[owner.KERNEL])
+    if plan != private:
         raise owner.Refusal("owner acquisition plan disagrees with baseline")
     for name, version in plan.items():
         if owner.acquired_matches_lock(artifacts, lock_doc, name, version):
@@ -347,7 +417,9 @@ def run_binding(pr: str, head: str) -> dict[str, str]:
     return result
 
 
-def bind(tooling: Path, snapshot: Path, pr: str, head: str) -> None:
+def bind(
+    tooling: Path, snapshot: Path, pr: str, head: str, *, plan_validator: Any = None
+) -> None:
     helper = load_binder(tooling)
     number, exact_head = helper.admit_dispatch(
         os.environ.get("GITHUB_REF", ""), pr, head
@@ -359,7 +431,7 @@ def bind(tooling: Path, snapshot: Path, pr: str, head: str) -> None:
     manifest, lock = helper.bind_snapshot(
         helper._live_fetch(token), REPOSITORY, number, exact_head
     )
-    closed_plan(manifest, lock)
+    (plan_validator or closed_plan)(manifest, lock)
     receipt.update(
         {
             "manifest-sha256": owner.sha256_hex(manifest),
@@ -399,7 +471,9 @@ def private_reader(credential: str):
             os.environ["HOME"] = original_home
 
 
-def acquire(snapshot: Path, out: Path, pr: str, head: str) -> None:
+def acquire(
+    snapshot: Path, out: Path, pr: str, head: str, *, plan_validator: Any = None
+) -> None:
     if (
         re.fullmatch(r"[1-9][0-9]{0,6}", pr) is None
         or re.fullmatch(r"[0-9a-f]{40}", head) is None
@@ -413,7 +487,7 @@ def acquire(snapshot: Path, out: Path, pr: str, head: str) -> None:
         raise owner.Refusal("snapshot is not the bound data-only directory")
     manifest = (snapshot / "pyproject.toml").read_bytes()
     lock = (snapshot / "poetry.lock").read_bytes()
-    plan, artifacts = closed_plan(manifest, lock)
+    plan, artifacts = (plan_validator or closed_plan)(manifest, lock)
     expected = run_binding(pr, head)
     expected.update(
         {
@@ -749,16 +823,24 @@ def bootstrap_pair(manifest: bytes, lock: bytes) -> dict[str, Any]:
     return parsed
 
 
-def bootstrap_index(inputs: Path, index: Path) -> None:
+def bootstrap_index(
+    inputs: Path, index: Path, *, members: Any = None, versions: Any = None
+) -> None:
     """Closed sixteen-file mirror; raw upstream pages stay unfiltered in inputs."""
+    members = BOOTSTRAP_MEMBERS if members is None else members
+    versions_by_name = versions
     (index / "baseline/files").mkdir(parents=True)
     for name in PRIVATE:
         page = index / "baseline/simple" / name
         page.mkdir(parents=True)
-        versions = [PRIVATE[name]] + (["0.1.0a99"] if name == owner.KERNEL else [])
+        versions = (
+            versions_by_name[name]
+            if versions_by_name is not None
+            else [PRIVATE[name]] + (["0.1.0a99"] if name == owner.KERNEL else [])
+        )
         offers = [
             Path(path).name
-            for path in BOOTSTRAP_MEMBERS
+            for path in members
             if path.startswith("files/")
             and any(
                 owner.artifact_belongs_to(Path(path).name, name, version)
@@ -787,7 +869,7 @@ def bootstrap_index(inputs: Path, index: Path) -> None:
             shutil.copyfile(
                 inputs / "files" / filename, index / "baseline/files" / filename
             )
-            digest = BOOTSTRAP_MEMBERS["files/" + filename][0]
+            digest = members["files/" + filename][0]
             links.append(
                 f'<a href="../../files/{filename}#sha256={digest}">{filename}</a>'
             )
@@ -798,9 +880,9 @@ def bootstrap_index(inputs: Path, index: Path) -> None:
 
 
 @contextmanager
-def bootstrap_restored_pair(manifest: Path, lock: Path):
+def bootstrap_restored_pair(manifest: Path, lock: Path, pair_validator: Any = None):
     original = manifest.read_bytes(), lock.read_bytes()
-    bootstrap_pair(*original)
+    (pair_validator or bootstrap_pair)(*original)
     try:
         yield original
     finally:
@@ -879,7 +961,13 @@ def bootstrap_install(inputs: Path, only_main: bool = False) -> None:
 
 
 def shared_install(
-    inputs: Path, only_main: bool = False, *, verify_inputs: Any, origin: str
+    inputs: Path,
+    only_main: bool = False,
+    *,
+    verify_inputs: Any,
+    origin: str,
+    pair_validator: Any = None,
+    index_builder: Any = None,
 ) -> None:
     """Install an already admitted fixed baseline; provenance stays caller-owned."""
     _bootstrap_require(
@@ -906,7 +994,7 @@ def shared_install(
         # Only the child receives the isolated install environment.
         # Locker hashes parsed input directly; the parent environment is unchanged.
         index = private / "index"
-        bootstrap_index(inputs, index)
+        (index_builder or bootstrap_index)(inputs, index)
 
         class Quiet(http.server.SimpleHTTPRequestHandler):
             def log_message(self, *unused: Any) -> None:
@@ -918,7 +1006,7 @@ def shared_install(
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with bootstrap_restored_pair(manifest, lock) as original:
+            with bootstrap_restored_pair(manifest, lock, pair_validator) as original:
                 before = tomllib.loads(original[1].decode())
                 mirrored = owner.point_at_mirror(original[0].decode(), BOOTSTRAP_MIRROR)
                 expected_manifest = tomllib.loads(original[0].decode())
