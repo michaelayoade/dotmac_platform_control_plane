@@ -21,11 +21,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 57003847153216f5e0376024e1368c8ae4779dcd
+          ref: 61f723d104971696ab98fc533f193f895039418a
           fetch-depth: 0
           persist-credentials: false
       - name: Verify exact repaired source
-        run: test "$(git rev-parse HEAD)" = 57003847153216f5e0376024e1368c8ae4779dcd
+        run: test "$(git rev-parse HEAD)" = 61f723d104971696ab98fc533f193f895039418a
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -73,7 +73,7 @@ jobs:
           origin = {'schema':owner.ORIGIN_SCHEMA,'profile':profile,'repository':owner.REPOSITORY,'checkout_head':source,'reviewed_head':'ecfeed3fb2fe978614dc12c9c78cc0ff7b54bfb5','archive_sha256':artifact['digest'][7:],'normal_producer_admission':True}
           (out/'normal-origin.json').write_text(json.dumps(origin))
           owner.verify_inputs(out)
-          pathlib.Path('supporting-input-fixture.json').write_text(json.dumps({'purpose':'supporting source tests with admitted dependency fixture','source_under_test':'57003847153216f5e0376024e1368c8ae4779dcd','fixture_producer_profile':profile,'fixture_archive_sha256':artifact['digest'][7:],'actual_checkout_admission':False,'production_authority':False},sort_keys=True,indent=2)+'\n')
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'supporting-input-fixture.json').write_text(json.dumps({'purpose':'supporting source tests with admitted dependency fixture','source_under_test':'61f723d104971696ab98fc533f193f895039418a','fixture_producer_profile':profile,'fixture_archive_sha256':artifact['digest'][7:],'actual_checkout_admission':False,'production_authority':False},sort_keys=True,indent=2)+'\n')
           FIXTURE
 
       # `docker-compose.test.yml` already mounts `init-roles.sh` -- the real
@@ -181,7 +181,7 @@ jobs:
 
       - name: Fail-closed exhausted-token response matrix
         run: |
-          /tmp/rehearsal-issuer-venv/bin/python -m pytest --noconftest -q tests/unit/test_openbao_support.py --junitxml="$RUNNER_TEMP/openbao-support-unit.xml"
+          /tmp/rehearsal-issuer-venv/bin/pytest --noconftest -q tests/unit/test_openbao_support.py --junitxml="$RUNNER_TEMP/openbao-support-unit.xml"
 
       # Zero skips permitted. `-rs` prints a `SKIPPED ...` short-summary line
       # for any skip; a clean run has none, so this is checked by absence
@@ -378,6 +378,107 @@ jobs:
           path: |
             ${{ runner.temp }}/host-admission-conformance.xml
             ${{ runner.temp }}/openbao-support-unit.xml
-            supporting-input-fixture.json
+            ${{ runner.temp }}/supporting-input-fixture.json
           if-no-files-found: error
           retention-days: 30
+
+  supporting-source:
+    timeout-minutes: 25
+    # Test execution belongs on a disposable GitHub-hosted runner. The Vendor
+    # CP has no reason to give repository code a persistent-host foothold.
+    runs-on: ubuntu-latest
+    env:
+      POETRY_VIRTUALENVS_IN_PROJECT: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 61f723d104971696ab98fc533f193f895039418a
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact repaired source
+        run: test "$(git rev-parse HEAD)" = 61f723d104971696ab98fc533f193f895039418a
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/setup-poetry
+      # Admit dependency-fixture bytes only. Required CI keeps exact PR/head admission.
+      - name: Admit the existing bundle as a dependency fixture only
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I -S -B - <<'FIXTURE'
+          import hashlib, json, os, pathlib, subprocess, sys, types
+          source = '09be955befd66232d8e452474873dbf5c85ddab0'
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])/'supporting-input-owner'
+          root.mkdir(mode=0o700)
+          pins = {'kernel_lock':'92dda6c3d6b03d02dc4d07de54ad6b93d9df8062019af23f3e1e73abc44a38ac', 'warm_reviewed_private_artifacts':'340cfc7528fd1a19c1b47ef61395f6a8acc7d8ce659aee2b7d8d8154a4df457b', 'normal_private_inputs':'587b09739207d4d9aa69ea9111cab9a3773b334c95cf27e61f900fc1562bfe67'}
+          for name, digest in pins.items():
+              raw = subprocess.run(['/usr/bin/git','show',source+':scripts/'+name+'.py'],check=True,capture_output=True).stdout
+              assert hashlib.sha256(raw).hexdigest()==digest
+              module = types.ModuleType(name)
+              module.__file__ = str(root/(name+'.py'))
+              sys.modules[name]=module
+              exec(compile(raw,module.__file__,'exec'),module.__dict__)
+          owner = sys.modules['normal_private_inputs']
+          profile = {'run_id':'46390528569','run_attempt':'1','producer_sha':source,'workflow_sha256':'fe1d53b2eb2b11b0761f141c9fd8b2100ab251ef747058b62e39ad1d5aceaaf9'}
+          prefix = '/repos/michaelayoade/dotmac_platform_control_plane/actions'
+          token = os.environ['GITHUB_TOKEN']
+          run = owner.json_document(owner.api_read(prefix+'/runs/46390528569',token,owner.MAX_JSON))
+          listing = owner.json_document(owner.api_read(prefix+'/runs/46390528569/artifacts?per_page=100',token,owner.MAX_JSON))
+          selected = [a for a in listing['artifacts'] if a['id']==15363990345]
+          assert len(selected)==1 and listing['total_count']==len(listing['artifacts'])
+          artifact = owner.admit_metadata(run,selected[0],profile)
+          assert artifact['digest']=='sha256:e08a868cbb2e17f26d8e4b999b32ceaee384e7e72b46a7ca28fdec14c3db32c9'
+          archive = owner.api_read(prefix+'/artifacts/15363990345/zip',token,artifact['size_in_bytes'],download=True,expected_sha256=artifact['digest'][7:])
+          members = owner.archive_members(archive,artifact,profile)
+          out = pathlib.Path(os.environ['RUNNER_TEMP'])/'cp-ci-inputs'
+          out.mkdir(mode=0o700)
+          for name, raw in members.items():
+              path=out/name
+              path.parent.mkdir(exist_ok=True,parents=True)
+              path.write_bytes(raw)
+              path.chmod(0o444)
+          # This origin describes the already accepted dependency fixture, not
+          # admission of the source under test. No checkout_identity/fetch is
+          # bypassed in required CI; that separate exact-PR gate remains red.
+          origin = {'schema':owner.ORIGIN_SCHEMA,'profile':profile,'repository':owner.REPOSITORY,'checkout_head':source,'reviewed_head':'ecfeed3fb2fe978614dc12c9c78cc0ff7b54bfb5','archive_sha256':artifact['digest'][7:],'normal_producer_admission':True}
+          (out/'normal-origin.json').write_text(json.dumps(origin))
+          owner.verify_inputs(out)
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'supporting-input-fixture.json').write_text(json.dumps({'purpose':'supporting source tests with admitted dependency fixture','source_under_test':'61f723d104971696ab98fc533f193f895039418a','fixture_producer_profile':profile,'fixture_archive_sha256':artifact['digest'][7:],'actual_checkout_admission':False,'production_authority':False},sort_keys=True,indent=2)+'\n')
+          FIXTURE
+
+      - name: Install all normal Poetry groups from admitted inputs
+        run: '"$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/normal_private_inputs.py install --inputs "$RUNNER_TEMP/cp-ci-inputs"'
+      - name: Lint
+        run: poetry run ruff check .
+      - name: Format check
+        run: poetry run ruff format --check .
+      - name: Types
+        run: poetry run mypy
+      - name: Tests (boot + provisioning contract + D1–D5 deny cases)
+        run: poetry run pytest -q --junitxml="$RUNNER_TEMP/cp-source-tests.xml" -o junit_family=xunit1
+      - name: Retain source-test results and synthetic tool identities
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cp-full-source-supporting-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cp-source-tests.xml
+            ${{ runner.temp }}/supporting-input-fixture.json
+          if-no-files-found: error
+          retention-days: 30
+      # Gate the temporary, read-only D16 tool against the actual immutable
+      # Foundation verifier source. Starter is public; no cross-repo credential
+      # or mutable branch is needed. This mirrors the required check job.
+      - name: Fetch exact Foundation transition verifier source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: michaelayoade/dotmac_starter_mt
+          ref: d74bf8dd8c399dd92047174365403b861f82ddd0
+          path: .d16-foundation-source
+          persist-credentials: false
+      - name: D16 source-verifier conformance
+        env:
+          D16_FOUNDATION_CHECKOUT: ${{ github.workspace }}/.d16-foundation-source
+        run: poetry run pytest -q conformance/test_d16_source_verifier_real_foundation.py
