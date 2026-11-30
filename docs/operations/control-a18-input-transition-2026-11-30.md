@@ -1,4 +1,4 @@
-# Control a18 input transition — 30 November 2026 snapshot
+# Control a18 input transition — 2026-11-30 snapshot
 
 <!-- kernel-pin: snapshot -->
 
