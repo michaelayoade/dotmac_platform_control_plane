@@ -5,10 +5,10 @@
   "frozen/runtime.py": "ca43326f10176e640a0031367db2ec28a3dbdd62326875789c35e4cd3cd8d45a",
   "github_boundary.py": "147dd5f948ceb83172021043ba5e861386b136607b6f4edb2214100960bf905a",
   "reader_backend.py": "a8a7e492787c34b3b5c5dd5160c4841966c4ddcd3d42178970fc6af2f68a627f",
-  "reader_delivery.py": "0a5d47689fd602755e6828f05a07d6ae3edf6f6b15e6597a3d99f6283f3e50fb",
+  "reader_delivery.py": "ff953e1f18b5eaadf23a505e779e19d581b1f4bf25cb5bd70793411140c119ae",
   "reader_issue.py": "294d85d959f06ef4f2ebf88250042f603ed585b540c15e8af6221d641f48da66",
   "reader_revocation_sql.py": "411c5c24c5d68fe6be975eaa5cc9fd003eb5f6c0323d8f8426d042e7ad5d3b6c",
   "remote_reader.py": "094ef73ac58a892fc7a263266c4c71dac63e941fb4d0212ea6c7288e3b74c7a8",
   "test_github_boundary.py": "81d58912f3885ff6cfbb434be3af45475350ae2d12dab1a6b4353fdd1fd2083d",
-  "test_reader_issue.py": "c694d947926a2c1f9ec5ec760a1742537ae7f378935f123220cd118aa33df07d"
+  "test_reader_issue.py": "c4df22c4c5e72ccc30fa533f7dcf3f82a006c62998f46ce8357881f593421b23"
 }

@@ -1,5 +1,6 @@
 """Synthetic effect tests only: no registry, GitHub, SSH, Docker or real secrets."""
 
+import base64
 import copy
 import importlib.util
 import io
@@ -11,6 +12,7 @@ import unittest
 from unittest import mock
 
 import reader_delivery as delivery
+import github_boundary as boundary
 import reader_backend as reader_backend
 import reader_issue as issue
 import reader_revocation_sql as sql
@@ -223,6 +225,122 @@ class IssueTests(unittest.TestCase):
 
 
 class DeliveryBoundaryTests(unittest.TestCase):
+    def test_compare_exception_is_exact_and_requires_valid_canary(self):
+        io = object.__new__(delivery.IO)
+        io.gh = "/approved/gh"
+        io.canary_sha = "a" * 40
+        root = "repos/" + delivery.REPO
+        compare = root + "/compare/" + delivery.MAIN + "..." + io.canary_sha
+        with mock.patch.object(
+            delivery.subprocess,
+            "run",
+            return_value=mock.Mock(returncode=0, stdout=b"{}"),
+        ) as run:
+            self.assertEqual(io.gh_json(compare), {})
+            self.assertEqual(run.call_args.args[0], [io.gh, "api", compare])
+        refused = (
+            compare.replace(delivery.MAIN, "b" * 40),
+            compare.replace(io.canary_sha, "c" * 40),
+            compare + "/../commits/main",
+            compare + "?ref=other",
+            compare.replace(root, root + "-other"),
+            root + "/compare/../commits/main",
+        )
+        with mock.patch.object(delivery.subprocess, "run") as run:
+            for path in refused:
+                with self.subTest(path=path):
+                    with self.assertRaisesRegex(delivery.Stopped, "API_scope"):
+                        io.gh_json(path)
+            for invalid in (None, "a" * 39, "A" * 40, "a" * 39 + "/../x"):
+                io.canary_sha = invalid
+                with self.subTest(canary_sha=invalid):
+                    with self.assertRaisesRegex(delivery.Stopped, "API_scope"):
+                        io.gh_json(compare)
+            run.assert_not_called()
+
+    def test_full_admission_reads_through_mocked_api_transport(self):
+        # Minimal synthetic native run/job/annotation shapes; real validators run.
+        io = object.__new__(delivery.IO)
+        io.gh = "/approved/gh"
+        io.canary_run, io.canary_sha = 100, "a" * 40
+        io.modules = {"github_boundary": boundary}
+        io.before_environment = None
+        root = "repos/" + delivery.REPO
+        env_path = root + "/environments/" + delivery.ENV
+        repo = {"id": boundary.REPOSITORY_ID, "full_name": delivery.REPO, "private": False}
+        environment = {
+            "name": delivery.ENV,
+            "can_admins_bypass": False,
+            "deployment_branch_policy": boundary.environment_body()["deployment_branch_policy"],
+            "protection_rules": [
+                {"type": "branch_policy"},
+                {
+                    "type": "required_reviewers",
+                    "prevent_self_review": False,
+                    "reviewers": [{"type": "User", "reviewer": {
+                        "id": boundary.REVIEWER_ID, "login": "michaelayoade",
+                    }}],
+                },
+            ],
+        }
+        branches = {"total_count": 1, "branch_policies": [{"name": "main", "type": "branch"}]}
+        run = {
+            "id": io.canary_run, "repository": repo, "head_repository": repo,
+            "path": boundary.WORKFLOW, "event": "workflow_dispatch",
+            "head_branch": boundary.CANARY_BRANCH, "head_sha": io.canary_sha,
+            "status": "completed", "conclusion": "failure",
+        }
+        job = {
+            "id": 200, "run_id": io.canary_run, "name": "deny-canary",
+            "status": "completed", "conclusion": "failure", "steps": [],
+            "check_run_url": "https://api.github.com/" + root + "/check-runs/200",
+        }
+        checks = (
+            "check", "image", "postgres", "kernel-pin", "installed-sshd",
+            "rehearsal-issuer-harness", "Dotmac engineering standards",
+            "Governance pin is a real approved revision",
+        )
+        responses = {
+            root: repo,
+            root + "/commits/main": {"sha": delivery.MAIN},
+            root + "/commits/" + delivery.MAIN + "/check-runs?per_page=100": {
+                "check_runs": [{"name": name, "status": "completed", "conclusion": "success"}
+                               for name in checks],
+            },
+            env_path: environment,
+            env_path + "/deployment-branch-policies?per_page=100": branches,
+            env_path + "/secrets?per_page=100": {"total_count": 0, "secrets": []},
+            env_path + "/variables?per_page=100": {"total_count": 0, "variables": []},
+            root + "/actions/secrets": {"total_count": 0},
+            root + "/actions/runs/100": run,
+            root + "/commits/" + io.canary_sha: {"parents": [{"sha": delivery.MAIN}]},
+            root + "/compare/" + delivery.MAIN + "..." + io.canary_sha: {
+                "total_commits": 1, "files": [{"filename": boundary.WORKFLOW, "status": "modified"}],
+            },
+            root + "/contents/" + boundary.WORKFLOW + "?ref=" + io.canary_sha: {
+                "content": base64.b64encode(boundary.prepare_canary(repo)["workflow"].encode()).decode(),
+            },
+            root + "/actions/runs/100/jobs?per_page=100": {"total_count": 1, "jobs": [job]},
+            root + "/check-runs/200/annotations?per_page=100": [
+                {"message": boundary.denial_phrase()},
+                {"message": "The deployment was rejected or didn't satisfy other protection rules."},
+            ],
+        }
+
+        def api(argv, **kwargs):
+            self.assertEqual(argv[:2], [io.gh, "api"])
+            self.assertEqual(len(argv), 3)
+            return mock.Mock(returncode=0, stdout=json.dumps(responses[argv[2]]).encode())
+
+        with mock.patch.object(delivery.subprocess, "run", side_effect=api) as transport:
+            io.require_admission()
+        self.assertEqual([call.args[0][2] for call in transport.call_args_list], list(responses))
+        self.assertEqual(io.before_environment, {
+            "environment": environment, "branches": branches,
+            "secrets": {"total_count": 0, "secrets": []},
+            "variables": {"total_count": 0, "variables": []},
+        })
+
     def test_repository_root_and_child_api_paths_use_exact_transport(self):
         io = object.__new__(delivery.IO)
         io.gh = "/approved/gh"

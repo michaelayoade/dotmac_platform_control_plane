@@ -167,9 +167,15 @@ class IO:
 
     def gh_json(self, path):
         repo_path = "repos/" + REPO
+        canary_sha = getattr(self, "canary_sha", None)
+        exact_compare = (
+            isinstance(canary_sha, str)
+            and re.fullmatch(r"[0-9a-f]{40}", canary_sha) is not None
+            and path == repo_path + "/compare/" + MAIN + "..." + canary_sha
+        )
         if (
             (path != repo_path and not path.startswith(repo_path + "/"))
-            or ".." in path
+            or (".." in path and not exact_compare)
             or "\\" in path
             or any(ord(c) < 32 for c in path)
         ):
@@ -476,7 +482,7 @@ def main():
         raise Stopped("isolated_runtime_required")
     packet, modules = load(args.expect_packet_sha256)
     io = IO(packet, modules, args.canary_run, args.canary_sha)
-    journal = Journal(HERE / "issuance-receipts")
+    journal = Journal(HERE / "issuance-receipts-r2")
     result = modules["reader_issue"].issue(
         io, journal, modules["orchestrator"].__dict__
     )
