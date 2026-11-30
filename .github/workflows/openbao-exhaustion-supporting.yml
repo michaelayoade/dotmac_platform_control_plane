@@ -21,11 +21,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 61f723d104971696ab98fc533f193f895039418a
+          ref: a3a94297760ae40b34a2bea598fdb216c691f1fd
           fetch-depth: 0
           persist-credentials: false
       - name: Verify exact repaired source
-        run: test "$(git rev-parse HEAD)" = 61f723d104971696ab98fc533f193f895039418a
+        run: test "$(git rev-parse HEAD)" = a3a94297760ae40b34a2bea598fdb216c691f1fd
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -73,7 +73,7 @@ jobs:
           origin = {'schema':owner.ORIGIN_SCHEMA,'profile':profile,'repository':owner.REPOSITORY,'checkout_head':source,'reviewed_head':'ecfeed3fb2fe978614dc12c9c78cc0ff7b54bfb5','archive_sha256':artifact['digest'][7:],'normal_producer_admission':True}
           (out/'normal-origin.json').write_text(json.dumps(origin))
           owner.verify_inputs(out)
-          (pathlib.Path(os.environ['RUNNER_TEMP'])/'supporting-input-fixture.json').write_text(json.dumps({'purpose':'supporting source tests with admitted dependency fixture','source_under_test':'61f723d104971696ab98fc533f193f895039418a','fixture_producer_profile':profile,'fixture_archive_sha256':artifact['digest'][7:],'actual_checkout_admission':False,'production_authority':False},sort_keys=True,indent=2)+'\n')
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'supporting-input-fixture.json').write_text(json.dumps({'purpose':'supporting source tests with admitted dependency fixture','source_under_test':'a3a94297760ae40b34a2bea598fdb216c691f1fd','fixture_producer_profile':profile,'fixture_archive_sha256':artifact['digest'][7:],'actual_checkout_admission':False,'production_authority':False},sort_keys=True,indent=2)+'\n')
           FIXTURE
 
       # `docker-compose.test.yml` already mounts `init-roles.sh` -- the real
@@ -181,7 +181,7 @@ jobs:
 
       - name: Fail-closed exhausted-token response matrix
         run: |
-          /tmp/rehearsal-issuer-venv/bin/pytest --noconftest -q tests/unit/test_openbao_support.py --junitxml="$RUNNER_TEMP/openbao-support-unit.xml"
+          /tmp/rehearsal-issuer-venv/bin/pytest --noconftest -q tests/unit/test_openbao_support.py tests/unit/test_gate0_ubuntu_download_retry.py --junitxml="$RUNNER_TEMP/openbao-support-unit.xml"
 
       # Zero skips permitted. `-rs` prints a `SKIPPED ...` short-summary line
       # for any skip; a clean run has none, so this is checked by absence
@@ -392,11 +392,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 61f723d104971696ab98fc533f193f895039418a
+          ref: a3a94297760ae40b34a2bea598fdb216c691f1fd
           fetch-depth: 0
           persist-credentials: false
       - name: Verify exact repaired source
-        run: test "$(git rev-parse HEAD)" = 61f723d104971696ab98fc533f193f895039418a
+        run: test "$(git rev-parse HEAD)" = a3a94297760ae40b34a2bea598fdb216c691f1fd
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -445,7 +445,7 @@ jobs:
           origin = {'schema':owner.ORIGIN_SCHEMA,'profile':profile,'repository':owner.REPOSITORY,'checkout_head':source,'reviewed_head':'ecfeed3fb2fe978614dc12c9c78cc0ff7b54bfb5','archive_sha256':artifact['digest'][7:],'normal_producer_admission':True}
           (out/'normal-origin.json').write_text(json.dumps(origin))
           owner.verify_inputs(out)
-          (pathlib.Path(os.environ['RUNNER_TEMP'])/'supporting-input-fixture.json').write_text(json.dumps({'purpose':'supporting source tests with admitted dependency fixture','source_under_test':'61f723d104971696ab98fc533f193f895039418a','fixture_producer_profile':profile,'fixture_archive_sha256':artifact['digest'][7:],'actual_checkout_admission':False,'production_authority':False},sort_keys=True,indent=2)+'\n')
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'supporting-input-fixture.json').write_text(json.dumps({'purpose':'supporting source tests with admitted dependency fixture','source_under_test':'a3a94297760ae40b34a2bea598fdb216c691f1fd','fixture_producer_profile':profile,'fixture_archive_sha256':artifact['digest'][7:],'actual_checkout_admission':False,'production_authority':False},sort_keys=True,indent=2)+'\n')
           FIXTURE
 
       - name: Install all normal Poetry groups from admitted inputs
@@ -482,3 +482,140 @@ jobs:
         env:
           D16_FOUNDATION_CHECKOUT: ${{ github.workspace }}/.d16-foundation-source
         run: poetry run pytest -q conformance/test_d16_source_verifier_real_foundation.py
+
+  supporting-ssh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: a3a94297760ae40b34a2bea598fdb216c691f1fd
+          fetch-depth: 0
+      - name: Verify exact source
+        run: test "$(git rev-parse HEAD)" = a3a94297760ae40b34a2bea598fdb216c691f1fd
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/setup-poetry
+      - name: Admit the existing bundle as a dependency fixture only
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I -S -B - <<'FIXTURE'
+          import hashlib, json, os, pathlib, subprocess, sys, types
+          source = '09be955befd66232d8e452474873dbf5c85ddab0'
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])/'supporting-input-owner'
+          root.mkdir(mode=0o700)
+          pins = {'kernel_lock':'92dda6c3d6b03d02dc4d07de54ad6b93d9df8062019af23f3e1e73abc44a38ac', 'warm_reviewed_private_artifacts':'340cfc7528fd1a19c1b47ef61395f6a8acc7d8ce659aee2b7d8d8154a4df457b', 'normal_private_inputs':'587b09739207d4d9aa69ea9111cab9a3773b334c95cf27e61f900fc1562bfe67'}
+          for name, digest in pins.items():
+              raw = subprocess.run(['/usr/bin/git','show',source+':scripts/'+name+'.py'],check=True,capture_output=True).stdout
+              assert hashlib.sha256(raw).hexdigest()==digest
+              module = types.ModuleType(name)
+              module.__file__ = str(root/(name+'.py'))
+              sys.modules[name]=module
+              exec(compile(raw,module.__file__,'exec'),module.__dict__)
+          owner = sys.modules['normal_private_inputs']
+          profile = {'run_id':'46390528569','run_attempt':'1','producer_sha':source,'workflow_sha256':'fe1d53b2eb2b11b0761f141c9fd8b2100ab251ef747058b62e39ad1d5aceaaf9'}
+          prefix = '/repos/michaelayoade/dotmac_platform_control_plane/actions'
+          token = os.environ['GITHUB_TOKEN']
+          run = owner.json_document(owner.api_read(prefix+'/runs/46390528569',token,owner.MAX_JSON))
+          listing = owner.json_document(owner.api_read(prefix+'/runs/46390528569/artifacts?per_page=100',token,owner.MAX_JSON))
+          selected = [a for a in listing['artifacts'] if a['id']==15363990345]
+          assert len(selected)==1 and listing['total_count']==len(listing['artifacts'])
+          artifact = owner.admit_metadata(run,selected[0],profile)
+          assert artifact['digest']=='sha256:e08a868cbb2e17f26d8e4b999b32ceaee384e7e72b46a7ca28fdec14c3db32c9'
+          archive = owner.api_read(prefix+'/artifacts/15363990345/zip',token,artifact['size_in_bytes'],download=True,expected_sha256=artifact['digest'][7:])
+          members = owner.archive_members(archive,artifact,profile)
+          out = pathlib.Path(os.environ['RUNNER_TEMP'])/'cp-ci-inputs'
+          out.mkdir(mode=0o700)
+          for name, raw in members.items():
+              path=out/name
+              path.parent.mkdir(exist_ok=True,parents=True)
+              path.write_bytes(raw)
+              path.chmod(0o444)
+          # This origin describes the already accepted dependency fixture, not
+          # admission of the source under test. No checkout_identity/fetch is
+          # bypassed in required CI; that separate exact-PR gate remains red.
+          origin = {'schema':owner.ORIGIN_SCHEMA,'profile':profile,'repository':owner.REPOSITORY,'checkout_head':source,'reviewed_head':'ecfeed3fb2fe978614dc12c9c78cc0ff7b54bfb5','archive_sha256':artifact['digest'][7:],'normal_producer_admission':True}
+          (out/'normal-origin.json').write_text(json.dumps(origin))
+          owner.verify_inputs(out)
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'supporting-input-fixture.json').write_text(json.dumps({'purpose':'supporting source tests with admitted dependency fixture','source_under_test':'a3a94297760ae40b34a2bea598fdb216c691f1fd','fixture_producer_profile':profile,'fixture_archive_sha256':artifact['digest'][7:],'actual_checkout_admission':False,'production_authority':False},sort_keys=True,indent=2)+'\n')
+          FIXTURE
+
+      - name: Install locked dependencies and the built wheel
+        run: |
+          runtime_root="$(mktemp -d /tmp/gate0-installed-runtime.XXXXXXXX)"
+          chmod 755 "$runtime_root"
+          export POETRY_VIRTUALENVS_IN_PROJECT=false
+          export POETRY_VIRTUALENVS_PATH="$runtime_root"
+          echo "POETRY_VIRTUALENVS_IN_PROJECT=false" >> "$GITHUB_ENV"
+          echo "POETRY_VIRTUALENVS_PATH=$runtime_root" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/poetry-bootstrap/bin/python" scripts/normal_private_inputs.py install --inputs "$RUNNER_TEMP/cp-ci-inputs"
+          poetry build --format wheel
+          poetry run python -m pip install --force-reinstall --no-deps dist/*.whl
+          # The unprivileged SSH worker must traverse the installed interpreter
+          # without opening the checkout. Freeze its dedicated dependency tree.
+          sudo chown -R root:root "$runtime_root"
+          sudo chmod -R go-w "$runtime_root"
+      - name: Verify exact public Ubuntu artifacts and prepare disposable binaries
+        run: |
+          python3 -I -B - <<'PYTHON'
+          import hashlib, json, os, pathlib, subprocess, time, urllib.error, urllib.request
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "gate0-ssh-artifacts"
+          root.mkdir(mode=0o700)
+          pins = json.loads(pathlib.Path("conformance/openssh-ubuntu-artifacts.json").read_bytes())
+          assert pins["schema"] == "Gate0HostedSshArtifacts.v1"
+          descriptor = {}
+          for item in pins["artifacts"]:
+              assert item["url"].startswith("https://snapshot.ubuntu.com/ubuntu/20261013T000000Z/pool/main/o/openssh/")
+              assert item["version"] == "1:9.6p1-3ubuntu13.19" and item["architecture"] == "amd64"
+              for attempt in range(3):
+                  try:
+                      with urllib.request.urlopen(item["url"], timeout=60) as response:
+                          assert response.geturl() == item["url"]
+                          data = response.read(item["size"] + 1)
+                      break
+                  except urllib.error.HTTPError as error:
+                      if error.code not in {500, 502, 503, 504} or attempt == 2:
+                          raise
+                      error.close()
+                  except TimeoutError:
+                      if attempt == 2:
+                          raise
+                  print("Retrying the same pinned Ubuntu artifact after a transient download failure")
+                  time.sleep(2 * (attempt + 1))
+              assert len(data) == item["size"]
+              assert hashlib.sha256(data).hexdigest() == item["sha256"]
+              archive = root / (item["package"] + ".deb")
+              archive.write_bytes(data)
+              extracted = root / item["package"]
+              subprocess.run(["dpkg-deb", "--extract", str(archive), str(extracted)], check=True, timeout=20)
+              binary = extracted / item["binary_path"]
+              role = "server" if item["package"] == "openssh-server" else "client"
+              descriptor[role] = {"path": str(binary), "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "archive_sha256": item["sha256"], "package_version": item["version"]}
+          path = root / "qualified-binaries.json"
+          path.write_text(json.dumps(descriptor, sort_keys=True) + "\n")
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              output.write("GATE0_SSHD_QUALIFICATION_JSON=" + str(path) + "\n")
+          PYTHON
+      - name: Run installed-wheel conformance with a loopback-only task daemon
+        run: |
+          task_dir="$RUNNER_TEMP/gate0-installed-conformance"
+          mkdir -m 755 "$task_dir"
+          cp conformance/test_gate0_real_sshd.py conformance/gate0_synthetic_sshd_worker.py "$task_dir/"
+          python_path="$(poetry env info --executable)"
+          cd "$task_dir"
+          sudo --preserve-env=GITHUB_ACTIONS,GATE0_SSHD_QUALIFICATION_JSON "$python_path" -m pytest -c /dev/null -q test_gate0_real_sshd.py --junitxml="$RUNNER_TEMP/gate0-installed-sshd.xml" -o junit_family=xunit1
+      - name: Retain exact public artifact identities and test results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gate0-ssh-supporting-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gate0-ssh-artifacts/qualified-binaries.json
+            ${{ runner.temp }}/gate0-installed-sshd.xml
+            ${{ runner.temp }}/supporting-input-fixture.json
+          if-no-files-found: error
+          retention-days: 30
