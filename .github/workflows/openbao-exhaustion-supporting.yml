@@ -1,0 +1,383 @@
+name: CP supporting exhausted-token conformance
+
+# Supporting validation of the exact exhausted-token conformance repair.
+# The admitted old dependency fixture supplies bytes only; this workflow does
+# not establish normal checkout admission or replace the required PR gates.
+on:
+  push:
+    branches: [validation/cp-openbao-exhaustion-20261130]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  supporting-issuer:
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    env:
+      TEST_DB_PORT: "5439"
+      TEST_DB_NAME: vendor_cp_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d84be6309a1b6591ebb4fd6d697210153f05a2e5
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact repaired source
+        run: test "$(git rev-parse HEAD)" = d84be6309a1b6591ebb4fd6d697210153f05a2e5
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/setup-poetry
+      - name: Admit the existing bundle as a dependency fixture only
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I -S -B - <<'FIXTURE'
+          import hashlib, json, os, pathlib, subprocess, sys, types
+          source = '09be955befd66232d8e452474873dbf5c85ddab0'
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])/'supporting-input-owner'
+          root.mkdir(mode=0o700)
+          pins = {'kernel_lock':'92dda6c3d6b03d02dc4d07de54ad6b93d9df8062019af23f3e1e73abc44a38ac', 'warm_reviewed_private_artifacts':'340cfc7528fd1a19c1b47ef61395f6a8acc7d8ce659aee2b7d8d8154a4df457b', 'normal_private_inputs':'587b09739207d4d9aa69ea9111cab9a3773b334c95cf27e61f900fc1562bfe67'}
+          for name, digest in pins.items():
+              raw = subprocess.run(['/usr/bin/git','show',source+':scripts/'+name+'.py'],check=True,capture_output=True).stdout
+              assert hashlib.sha256(raw).hexdigest()==digest
+              module = types.ModuleType(name)
+              module.__file__ = str(root/(name+'.py'))
+              sys.modules[name]=module
+              exec(compile(raw,module.__file__,'exec'),module.__dict__)
+          owner = sys.modules['normal_private_inputs']
+          profile = {'run_id':'46390528569','run_attempt':'1','producer_sha':source,'workflow_sha256':'fe1d53b2eb2b11b0761f141c9fd8b2100ab251ef747058b62e39ad1d5aceaaf9'}
+          prefix = '/repos/michaelayoade/dotmac_platform_control_plane/actions'
+          token = os.environ['GITHUB_TOKEN']
+          run = owner.json_document(owner.api_read(prefix+'/runs/46390528569',token,owner.MAX_JSON))
+          listing = owner.json_document(owner.api_read(prefix+'/runs/46390528569/artifacts?per_page=100',token,owner.MAX_JSON))
+          selected = [a for a in listing['artifacts'] if a['id']==15363990345]
+          assert len(selected)==1 and listing['total_count']==len(listing['artifacts'])
+          artifact = owner.admit_metadata(run,selected[0],profile)
+          assert artifact['digest']=='sha256:e08a868cbb2e17f26d8e4b999b32ceaee384e7e72b46a7ca28fdec14c3db32c9'
+          archive = owner.api_read(prefix+'/artifacts/15363990345/zip',token,artifact['size_in_bytes'],download=True,expected_sha256=artifact['digest'][7:])
+          members = owner.archive_members(archive,artifact,profile)
+          out = pathlib.Path(os.environ['RUNNER_TEMP'])/'cp-ci-inputs'
+          out.mkdir(mode=0o700)
+          for name, raw in members.items():
+              path=out/name
+              path.parent.mkdir(exist_ok=True,parents=True)
+              path.write_bytes(raw)
+              path.chmod(0o444)
+          # This origin describes the already accepted dependency fixture, not
+          # admission of the source under test. No checkout_identity/fetch is
+          # bypassed in required CI; that separate exact-PR gate remains red.
+          origin = {'schema':owner.ORIGIN_SCHEMA,'profile':profile,'repository':owner.REPOSITORY,'checkout_head':source,'reviewed_head':'ecfeed3fb2fe978614dc12c9c78cc0ff7b54bfb5','archive_sha256':artifact['digest'][7:],'normal_producer_admission':True}
+          (out/'normal-origin.json').write_text(json.dumps(origin))
+          owner.verify_inputs(out)
+          pathlib.Path('supporting-input-fixture.json').write_text(json.dumps({'purpose':'supporting source tests with admitted dependency fixture','source_under_test':'d84be6309a1b6591ebb4fd6d697210153f05a2e5','fixture_producer_profile':profile,'fixture_archive_sha256':artifact['digest'][7:],'actual_checkout_admission':False,'production_authority':False},sort_keys=True,indent=2)+'\n')
+          FIXTURE
+
+      # `docker-compose.test.yml` already mounts `init-roles.sh` -- the real
+      # production role initializer -- so by the time this returns, all five
+      # production roles exist with their exact production attributes. The
+      # harness's own conftest only ever verifies that contract; it never
+      # creates, alters, or grants a role.
+      - name: Start disposable Postgres (init-roles.sh provisions the role contract)
+        run: docker compose -f docker-compose.test.yml up -d --wait
+
+      # A NORMAL, whole-repository build -- not a narrow one -- mirroring
+      # conformance/README.md's own stated rationale: it is the --no-deps
+      # install below, not a special build, that keeps the leaf boundary real.
+      - name: Build this repository's own wheel
+        run: poetry build
+
+      - name: Create the isolated venv and install this repo's wheel with --no-deps
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/rehearsal-issuer-venv
+          /tmp/rehearsal-issuer-venv/bin/pip install --quiet --upgrade pip
+          wheel=$(ls dist/*.whl)
+          echo "installing ${wheel} with --no-deps into an isolated venv"
+          /tmp/rehearsal-issuer-venv/bin/pip install --no-deps "$wheel"
+
+      # Copy only the harness's exact three wheels from admitted public inputs.
+      # The excluded kernel used by another CI job must not enter this wheelset.
+      - name: Copy the locked private wheels and verify their sha256
+        run: |
+          set -euo pipefail
+          # A CI-level sanity check only -- defense in depth. The harness's
+          # own verify_wheels/verify_installed re-checks this again, from
+          # first principles, at test collection time regardless.
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import shutil
+          import sys
+
+          lock = json.loads(
+              pathlib.Path("rehearsal_issuer_harness/artifacts.json").read_text()
+          )
+          assert set(lock["artifacts"]) == {"dotmac-approvals", "dotmac-deployment-control", "dotmac-kernel"}
+          inputs = pathlib.Path(os.environ["RUNNER_TEMP"]) / "cp-ci-inputs"
+          files = inputs / "files"
+          assert inputs.is_dir() and not inputs.is_symlink()
+          assert files.is_dir() and not files.is_symlink()
+          destination = pathlib.Path("/tmp/private-wheels")
+          destination.mkdir(mode=0o700)
+          for spec in lock["artifacts"].values():
+              filename = spec["filename"]
+              assert pathlib.Path(filename).name == filename and "\\" not in filename
+              assert filename.endswith(".whl")
+              source = files / filename
+              assert source.is_file() and not source.is_symlink()
+              shutil.copyfile(source, destination / filename)
+          wheels = {p.name: p for p in destination.glob("*.whl")}
+          assert set(wheels) == {spec["filename"] for spec in lock["artifacts"].values()}
+          import tomllib
+          approvals = next(p for p in tomllib.loads(pathlib.Path("poetry.lock").read_text())["package"] if p["name"] == "dotmac-approvals")
+          assert approvals["version"] == "0.1.0a8"
+          approval_wheel = wheels["dotmac_approvals-0.1.0a8-py3-none-any.whl"]
+          expected = next(f["hash"] for f in approvals["files"] if f["file"] == approval_wheel.name)
+          assert "sha256:" + hashlib.sha256(approval_wheel.read_bytes()).hexdigest() == expected
+          for name, spec in lock["artifacts"].items():
+              path = wheels.get(spec["filename"])
+              if path is None:
+                  sys.exit(f"::error::{spec['filename']} was not downloaded")
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              if digest != spec["sha256"]:
+                  sys.exit(
+                      f"::error::{name} sha256 {digest} differs from "
+                      f"artifacts.json's {spec['sha256']}"
+                  )
+              print(f"{name} sha256 matches artifacts.json: {digest}")
+          PY
+
+      # verify_wheels/verify_installed check the COPIED files' bytes and
+      # the RUNNING interpreter's installed metadata separately -- copying
+      # a wheel does not install it. Without this step, importlib.metadata
+      # finds nothing for either distribution and pytest_configure's
+      # verify_installed() call fails before pytest collects a single test.
+      - name: Install the two locked private wheels into the isolated venv
+        run: |
+          set -euo pipefail
+          /tmp/rehearsal-issuer-venv/bin/pip install --no-deps \
+            /tmp/private-wheels/dotmac_deployment_control-*.whl \
+            /tmp/private-wheels/dotmac_kernel-*.whl
+          /tmp/rehearsal-issuer-venv/bin/pip install --no-deps \
+            /tmp/private-wheels/dotmac_approvals-*.whl
+
+      # The README's own documented recipe, verbatim.
+      - name: Build the public wheelhouse from public-requirements.lock
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/public-wheelhouse
+          /tmp/rehearsal-issuer-venv/bin/pip download --require-hashes \
+            --dest /tmp/public-wheelhouse \
+            -r rehearsal_issuer_harness/public-requirements.lock
+          /tmp/rehearsal-issuer-venv/bin/pip install --require-hashes --no-index \
+            --find-links /tmp/public-wheelhouse \
+            -r rehearsal_issuer_harness/public-requirements.lock
+
+      - name: Fail-closed exhausted-token response matrix
+        run: |
+          /tmp/rehearsal-issuer-venv/bin/python -m pytest --noconftest -q tests/unit/test_openbao_support.py --junitxml="$RUNNER_TEMP/openbao-support-unit.xml"
+
+      # Zero skips permitted. `-rs` prints a `SKIPPED ...` short-summary line
+      # for any skip; a clean run has none, so this is checked by absence
+      # rather than by matching a fragile "0 skipped" substring pytest does
+      # not actually print when nothing was skipped.
+      - name: Rehearsal issuer harness (real Postgres, real platform_api role)
+        env:
+          REHEARSAL_ISSUER_DATABASE_URL: "postgresql+psycopg://postgres@localhost:${{ env.TEST_DB_PORT }}/${{ env.TEST_DB_NAME }}"
+        run: |
+          set -euo pipefail
+          control_wheel=$(ls /tmp/private-wheels/dotmac_deployment_control-*.whl)
+          kernel_wheel=$(ls /tmp/private-wheels/dotmac_kernel-*.whl)
+          /tmp/rehearsal-issuer-venv/bin/python -m pytest rehearsal_issuer_harness/ \
+            -q -rs --no-header \
+            --control-wheel "$control_wheel" \
+            --kernel-wheel "$kernel_wheel" \
+            --public-wheelhouse /tmp/public-wheelhouse \
+            | tee /tmp/rehearsal-issuer-output.log
+          if grep -q '^SKIPPED' /tmp/rehearsal-issuer-output.log; then
+            echo "::error::this suite must never skip"
+            exit 1
+          fi
+
+      # Test-only Foundation build, never a release/candidate allocation. The
+      # released Control wheel and CP wheel above stay in the isolated venv.
+      - name: Fetch exact Foundation source for host-admission conformance
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: michaelayoade/dotmac_starter_mt
+          ref: d74bf8dd8c399dd92047174365403b861f82ddd0
+          path: .host-admission-foundation
+          persist-credentials: false
+      - name: Build and install the test-only Foundation wheel
+        run: |
+          set -euo pipefail
+          foundation_dir="${GITHUB_WORKSPACE}/.host-admission-foundation"
+          test "$(git -C "$foundation_dir" rev-parse HEAD)" = d74bf8dd8c399dd92047174365403b861f82ddd0
+          test -z "$(git -C "$foundation_dir" status --porcelain=v1 --untracked-files=all)"
+          poetry -C "$foundation_dir/packages/dotmac-deployment-foundation" build \
+            --format wheel --output "$RUNNER_TEMP/host-admission-foundation-wheels"
+          sha256sum "$RUNNER_TEMP"/host-admission-foundation-wheels/*.whl
+          /tmp/rehearsal-issuer-venv/bin/pip install --no-index --no-deps \
+            "$RUNNER_TEMP"/host-admission-foundation-wheels/*.whl
+      # Disposable OpenBao 2.5.3 dev server for the transit custody cases (E6). The
+      # image is pinned by digest (the same digest the SSH-policy fixture pins); the
+      # root token is random per job and masked; storage is in-memory; the server
+      # listens on loopback only. Never a real OpenBao, host or credential.
+      - name: Start the disposable OpenBao 2.5.3 dev server (pinned digest)
+        run: |
+          set -euo pipefail
+          image='openbao/openbao@sha256:fdc6da21ca6963560c32336fd7feb9cf2d5e52668f1a1647205a4b41171f0806'
+          token="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          echo "::add-mask::${token}"
+          docker pull "${image}"
+          docker run -d --name cp-conformance-openbao --cap-add=IPC_LOCK \
+            -p 127.0.0.1:18200:8200 \
+            -e BAO_DEV_ROOT_TOKEN_ID="${token}" \
+            -e BAO_DEV_LISTEN_ADDRESS=0.0.0.0:8200 \
+            "${image}" server -dev
+          echo "CONFORMANCE_OPENBAO_ROOT_TOKEN=${token}" >> "$GITHUB_ENV"
+          echo "CONFORMANCE_OPENBAO_ADDR=http://127.0.0.1:18200" >> "$GITHUB_ENV"
+          # The source address OpenBao sees for requests through the published port
+          # (the docker bridge gateway): the token role is bound to it, as production
+          # binds to the relay's source. A runner-internal address, never an estate one.
+          gateway="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' cp-conformance-openbao)"
+          echo "CONFORMANCE_OPENBAO_SOURCE_CIDRS=${gateway}/32" >> "$GITHUB_ENV"
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18200/v1/sys/health -o /tmp/openbao-health.json; then
+              break
+            fi
+            sleep 1
+          done
+          python3 -c 'import json; assert json.load(open("/tmp/openbao-health.json"))["version"] == "2.5.3"'
+      # A second disposable PostgreSQL, the SAME pinned image as the harness
+      # database but with its default scram-sha-256 host authentication, so the
+      # SCRAM login case is a real login. Loopback only; random admin password.
+      - name: Start the disposable scram-sha-256 PostgreSQL
+        run: |
+          set -euo pipefail
+          password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+          echo "::add-mask::${password}"
+          docker run -d --name cp-conformance-scram -p 127.0.0.1:15432:5432 \
+            -e POSTGRES_PASSWORD="${password}" \
+            postgres:16@sha256:056b54f00419b49289227ab12d09df508543883f407fe9935a2cec430ef8aa8d
+          for _ in $(seq 1 40); do
+            if docker exec cp-conformance-scram pg_isready -U postgres >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          echo "CONFORMANCE_SCRAM_DATABASE_URL=postgresql+psycopg://postgres:${password}@127.0.0.1:15432/postgres" >> "$GITHUB_ENV"
+      - name: Real-wheel host-admission conformance at the adopted Control pin
+        env:
+          REHEARSAL_ISSUER_MIGRATION_DATABASE_URL: "postgresql+psycopg://app_admin@localhost:${{ env.TEST_DB_PORT }}/${{ env.TEST_DB_NAME }}"
+          CONFORMANCE_DATABASE_URL: "postgresql+psycopg://platform_api@localhost:${{ env.TEST_DB_PORT }}/${{ env.TEST_DB_NAME }}"
+          # Disposable-database administrator, used only to create and revoke the
+          # scoped consumption role the new cases prove (never a product DSN).
+          CONFORMANCE_ADMIN_DATABASE_URL: "postgresql+psycopg://postgres@localhost:${{ env.TEST_DB_PORT }}/${{ env.TEST_DB_NAME }}"
+          CONFORMANCE_PRIVATE_WHEELHOUSE: /tmp/private-wheels
+          CONFORMANCE_PUBLIC_WHEELHOUSE: /tmp/public-wheelhouse
+        run: |
+          set -euo pipefail
+          /tmp/rehearsal-issuer-venv/bin/python - <<'PY'
+          import os
+          from importlib.metadata import version
+          from pathlib import Path
+          from alembic import command
+          from alembic.config import Config
+          from alembic.script import ScriptDirectory
+          from dotmac_deployment_control import versions_dir
+          from dotmac_approvals.migrations import versions_dir as approvals_versions_dir
+          from dotmac_kernel.migrations import versions_dir as kernel_versions_dir
+          import dotmac_deployment_control as control
+          import dotmac_deployment_foundation as foundation
+          import vendor_cp.deployment.host_admission_adapter as adapter
+          for distribution, expected in (
+              ("dotmac-deployment-control", "0.1.0a17"),
+              ("dotmac-kernel", "0.1.0a100"),
+              ("dotmac-approvals", "0.1.0a8"),
+              ("dotmac-deployment-foundation", "0.4.0a1"),
+          ):
+              assert version(distribution) == expected, distribution
+          installed = Path("/tmp/rehearsal-issuer-venv").resolve()
+          for module in (control, foundation, adapter):
+              origin = Path(module.__file__).resolve()
+              assert origin.is_relative_to(installed), (module.__name__, str(origin))
+              print(module.__name__, origin)
+          cfg = Config("rehearsal_issuer_harness/alembic.ini")
+          cfg.set_main_option("version_locations", os.pathsep.join(map(str, (kernel_versions_dir(), versions_dir(), approvals_versions_dir()))))
+          assert set(ScriptDirectory.from_config(cfg).get_heads()) == {
+              "0028_machine_attribution", "dc_0016_controller_key_nonreuse", "ap_0003_withdrawals"
+          }
+          command.upgrade(cfg, "heads")
+          PY
+          /tmp/rehearsal-issuer-venv/bin/python -m pytest -q -rs \
+            conformance/test_host_admission_conformance.py \
+            --junitxml="$RUNNER_TEMP/host-admission-conformance.xml"
+          /tmp/rehearsal-issuer-venv/bin/python - "$RUNNER_TEMP/host-admission-conformance.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+          cases = ElementTree.parse(sys.argv[1]).getroot().findall(".//testcase")
+          expected = {
+              "test_valid_signed_attestations_complete_the_full_flow",
+              "test_a_trust_policy_genuinely_derived_from_resolved_context_completes_the_full_flow",
+              "test_an_invalid_signature_stops_inside_real_foundation_code",
+              "test_a_sentinel_foundation_failure_has_no_fallback",
+              "test_an_altered_evidence_digest_is_refused",
+              "test_a_substituted_verified_host_identity_is_refused",
+              "test_a_substituted_verified_candidate_root_field_is_refused",
+              "test_a_state_change_between_resolve_and_admission_consumes_nothing",
+              "test_expiry_between_foundation_verification_and_final_admission_is_refused",
+              "test_component_observer_runs_only_after_the_admission_transaction_commits",
+              "test_real_cp_v3_refuses_an_approval_requiring_plan_before_finalization",
+              "test_scoped_role_runs_real_consumption_and_refuses_out_of_scope",
+              "test_scoped_role_revocation_leaves_nothing",
+              "test_scoped_role_watchdog_revokes_on_an_advisory_lock",
+              "test_scoped_role_watchdog_revokes_on_a_long_statement",
+              "test_scoped_role_watchdog_revokes_on_blocking_another_backend",
+              "test_production_control_verification_accepts_a_real_ed25519_presentation",
+              "test_scram_login_with_the_client_computed_verifier",
+              "test_transit_custody_against_real_openbao",
+              "test_end_to_end_propose_approve_issue_transit_and_consume_as_scoped_role",
+          } | {
+              f"test_transit_custody_refuses_wrong_and_swapped_keys_before_control_signs[{fault}]"
+              for fault in ("wrong_key", "swapped_keys")
+          } | {
+              f"test_real_approved_cp_v3_lifecycle[{scenario}]"
+              for scenario in (
+                  "positive", "withdrawn", "replay", "finalize_failure", "expired",
+                  "revoked", "changed_target", "changed_observation", "changed_host",
+                  "ambiguous_commit", "swapped_request", "session_reuse",
+                  "finalization_withdrawal",
+              )
+          }
+          assert len(cases) == len(expected) == 35
+          assert {case.attrib["name"] for case in cases} == expected
+          assert all(not any(case.find(outcome) is not None for outcome in ("skipped", "failure", "error")) for case in cases)
+          print("host-admission conformance: ten component cases, default refusal, scoped-role, watchdog and transit-custody cases and thirteen real-approval source cases passed, zero skipped")
+          PY
+
+      - name: Stop the disposable OpenBao and scram PostgreSQL
+        if: always()
+        run: docker rm -f cp-conformance-openbao cp-conformance-scram || true
+
+      - name: Stop Postgres
+        if: always()
+        run: docker compose -f docker-compose.test.yml down -v
+
+      - name: Retain supporting conformance evidence only
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: cp-openbao-supporting-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/host-admission-conformance.xml
+            ${{ runner.temp }}/openbao-support-unit.xml
+            supporting-input-fixture.json
+          if-no-files-found: error
+          retention-days: 30
