@@ -45,11 +45,11 @@ from datetime import datetime
 from typing import Any, Final, Protocol
 
 from dotmac_deployment_control import DescriptorDigestV1
+from dotmac_deployment_control import target_api as c
 from dotmac_kernel.idempotency import execute_once_platform
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from vendor_cp.deployment.target_api import contract as c
 from vendor_cp.deployment.target_api.auth import AuthenticatedCall
 from vendor_cp.deployment.target_api.handlers import HandlerResult
 

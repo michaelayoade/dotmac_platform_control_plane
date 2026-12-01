@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from dotmac_deployment_control import target_api as c
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from route_dependency_graph import (
@@ -18,7 +19,6 @@ from route_dependency_graph import (
     dependency_calls,
 )
 
-from vendor_cp.deployment.target_api import contract as c
 from vendor_cp.deployment.target_api.router import build_router
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,10 +53,10 @@ def test_the_authenticator_calls_the_contract_check_and_never_builds_a_message()
     assert c.audit_router_source(source) == []
 
 
-def test_no_module_but_the_mirror_defines_a_signed_message_or_a_header_name() -> None:
+def test_no_module_but_the_signer_defines_a_signed_message_or_a_header_name() -> None:
     literals = {c.REQUEST_PURPOSE, c.RESPONSE_PURPOSE, "x-dotmac-"}
     for path in sorted(PACKAGE.glob("*.py")):
-        if path.name in {"contract.py", "response_signing.py"}:
+        if path.name == "response_signing.py":
             continue
         text = path.read_text(encoding="utf-8").lower()
         for literal in literals:

@@ -33,11 +33,10 @@ from typing import Final, Protocol
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from dotmac_deployment_control import target_api as c
 from dotmac_kernel.idempotency import execute_once_platform
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-
-from vendor_cp.deployment.target_api import contract as c
 
 __all__ = [
     "AMBIENT_CREDENTIAL_HEADERS",

@@ -22,11 +22,11 @@ from dotmac_deployment_control import (
     credential_is_eligible,
     record_observation,
 )
+from dotmac_deployment_control import target_api as c
 from dotmac_kernel import write_platform_audit_event
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from vendor_cp.deployment.target_api import contract as c
 from vendor_cp.deployment.target_api.auth import AuthenticatedCall, CredentialRecord
 from vendor_cp.deployment.target_api.handlers import HandlerResult
 
