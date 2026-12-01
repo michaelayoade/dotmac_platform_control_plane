@@ -320,3 +320,20 @@ def test_the_migration_role_is_not_an_online_role() -> None:
 
 def test_the_contract_name_is_declared_once() -> None:
     assert CONTRACT == "PlatformDataGovernanceV1"
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "mod_deploy.deploy_settings",
+        "mod_deploy.deployment_sets",
+        "mod_deploy.legacy_env_policy_versions",
+    ],
+)
+def test_control_a18_dc_0017_tables_are_enforced_retain(table: str) -> None:
+    # REVIEW-a18-table-classification s1: all three are retained. deploy_settings
+    # is NOT a gauge: a gauge would leave an OPERATOR_COMMAND deletion door open
+    # on authoritative policy whose deletion reverts to a wider default.
+    policy = POLICY_BY_TABLE[table]
+    assert policy.disposition is Disposition.ENFORCED_RETAIN
+    assert policy.disposition is not Disposition.SUPERSEDED_IN_PLACE
