@@ -49,6 +49,16 @@ class TargetRefusal(StrEnum):
     LEGACY_ENV_NOT_BOUND = "legacy_env_not_bound"
     LEGACY_ENV_MISSING = "legacy_env_missing"
     IMAGE_SOURCE_INVALID = "image_source_invalid"
+    #: Target-side bindings over the one target API (AB12-T). Codes only; the
+    #: CP's own closed refusal code may ride in the message, never a value.
+    DATABASE_ENV_PRESENT = "database_environment_present_on_target"
+    TARGET_API_CONFIG_INVALID = "target_api_config_invalid"
+    TARGET_API_UNREACHABLE = "target_api_unreachable"
+    TARGET_API_REFUSED = "target_api_refused"
+    CONTROL_CONTEXT_REJECTED = "control_context_rejected"
+    DISPATCH_NOT_PENDING = "dispatch_not_pending"
+    DISPATCH_ALREADY_CONSUMED = "dispatch_already_consumed"
+    DEPLOY_ENV_MISSING = "deploy_environment_missing"
 
 
 class FoundationBindingsUnavailable(RuntimeError):

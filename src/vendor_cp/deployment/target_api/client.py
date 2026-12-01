@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import secrets
 import ssl
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
@@ -129,7 +130,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class UrllibTransport:
     """HTTPS to the one CP origin, the CA pinned at enrolment, no redirects."""
 
-    def __init__(self, base_url: str, *, ca_file: str, timeout: float = 30.0) -> None:
+    def __init__(
+        self, base_url: str, *, ca_file: str | None, timeout: float = 30.0
+    ) -> None:
         if not base_url.startswith("https://") or base_url.endswith("/"):
             raise ValueError("the target API is reached over https, no trailing slash")
         context = ssl.create_default_context(cafile=ca_file)
@@ -191,14 +194,18 @@ class ControlConsumptionClient:
         credential_id: str,
         pop_seed: bytes,
         response_public_key_b64u: str,
+        additional_response_public_keys_b64u: Sequence[str] = (),
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         nonce: Callable[[], str] = lambda: secrets.token_hex(16),
     ) -> None:
-        if c.is_denied_public_key(response_public_key_b64u):
+        # Rotation overlap (5b ruling 3): at most two pinned response keys; a
+        # response is believed if exactly one of them verifies it.
+        pinned = (response_public_key_b64u, *additional_response_public_keys_b64u)
+        if len(pinned) > 2 or any(c.is_denied_public_key(key) for key in pinned):
             raise ConsumptionClientError("response_key_denied")
         try:
-            self._response_key = Ed25519PublicKey.from_public_bytes(
-                c.b64u_decode(response_public_key_b64u)
+            self._response_keys = tuple(
+                Ed25519PublicKey.from_public_bytes(c.b64u_decode(key)) for key in pinned
             )
             self._pop_key = Ed25519PrivateKey.from_private_bytes(pop_seed)
         except (c.TargetApiError, ValueError):
@@ -208,8 +215,33 @@ class ControlConsumptionClient:
         self._credential_id = credential_id
         self._clock = clock
         self._nonce = nonce
+        #: The last `store_now` of a response that passed signature and skew
+        #: checks, with the monotonic reading taken at that moment. The
+        #: bindings' freshness clock is built on these two and on nothing local.
+        self._last_signed: tuple[datetime, float] | None = None
+        self._monotonic = time.monotonic
 
     # -- the endpoints the bindings call ------------------------------------
+
+    def materials(self) -> Mapping[str, Any]:
+        """`GET materials`: the signed pending-dispatch document for this target.
+
+        Returned as the CP signed it. The caller verifies the dispatch envelope
+        under the enrolment-pinned identity and the plan binding; this client
+        only guarantees the answer came from the pinned response key.
+        """
+        return self._call("GET", "materials", None)
+
+    def signed_time(self) -> tuple[datetime, float] | None:
+        """`(store_now, monotonic_reading)` of the last verified response."""
+        return self._last_signed
+
+    def probe_signed_time(self, dispatch_id: str) -> datetime:
+        """Take a fresh signed `store_now`. A `404 not_committed` carries one."""
+        self.lookup_committed(dispatch_id)
+        if self._last_signed is None:  # pragma: no cover - _judge always sets it
+            raise ConsumptionClientError("response_malformed")
+        return self._last_signed[0]
 
     def resolve(self, request: Mapping[str, object]) -> Mapping[str, Any]:
         return self._call("POST", "resolve", request)
@@ -268,6 +300,14 @@ class ControlConsumptionClient:
             raise ConsumptionClientError("cp_unreachable", retryable=True) from None
         return self._judge(method, path, nonce, answer)
 
+    @staticmethod
+    def _verifies(key: Ed25519PublicKey, check: c.ResponseCheck) -> bool:
+        try:
+            key.verify(check.signature, check.message)
+        except InvalidSignature:
+            return False
+        return True
+
     def _judge(
         self, method: str, path: str, nonce: str, answer: TransportResponse
     ) -> Mapping[str, Any]:
@@ -284,10 +324,8 @@ class ControlConsumptionClient:
             raise ConsumptionClientError(
                 exc.code, retryable=exc.code == "cp_unreachable"
             ) from None
-        try:
-            self._response_key.verify(check.signature, check.message)
-        except InvalidSignature:
-            raise ConsumptionClientError("response_signature_invalid") from None
+        if not any(self._verifies(key, check) for key in self._response_keys):
+            raise ConsumptionClientError("response_signature_invalid")
         try:
             document = c.parse_json_body(answer.body)
         except c.TargetApiError:
@@ -296,9 +334,11 @@ class ControlConsumptionClient:
             raise ConsumptionClientError("response_malformed")
         try:
             c.check_skew(c.format_stamp(self._clock()), str(document.get("store_now")))
+            signed_now = c.parse_stamp(str(document["store_now"]))
         except c.TargetApiError:
             # The host clock disagrees with SIGNED CP time: nothing is believed.
             raise ConsumptionClientError("clock_skew") from None
+        self._last_signed = (signed_now, self._monotonic())
         error = document.get("error")
         if answer.status == 200:
             return document
