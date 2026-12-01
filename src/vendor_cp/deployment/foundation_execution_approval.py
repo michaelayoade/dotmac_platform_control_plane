@@ -96,6 +96,11 @@ class ProposeFoundationPlan:
     approval_policy_version: int
     expected_desired_revision: int | None = None
     actor_ref: str | None = None
+    #: Descriptor-backed targets only (AB-11): Control's `DeployPlanInputs`
+    #: (lease TTL, loopback port) and the `ReleaseDescriptorSource` it re-verifies
+    #: the released descriptor through. Both stay None for a Gate-2 target.
+    deploy_inputs: object | None = None
+    release_source: object | None = None
 
 
 def propose_foundation_plan(db: Session, request: ProposeFoundationPlan) -> object:
@@ -104,6 +109,9 @@ def propose_foundation_plan(db: Session, request: ProposeFoundationPlan) -> obje
     if request.operation not in {"deploy", "rollback"}:
         raise ValueError("unsupported Foundation execution operation")
     bare_content_hash(request.execution_plan_digest)
+    extra: dict[str, object] = {}
+    if request.release_source is not None:
+        extra["release_source"] = request.release_source
     plan = control.propose_plan(
         db,
         control.ProposePlanCommand(
@@ -118,7 +126,13 @@ def propose_foundation_plan(db: Session, request: ProposeFoundationPlan) -> obje
             approval_policy_version=request.approval_policy_version,
             expected_desired_revision=request.expected_desired_revision,
             actor_ref=request.actor_ref,
+            **(
+                {"deploy_inputs": request.deploy_inputs}
+                if request.deploy_inputs is not None
+                else {}
+            ),
         ),
+        **extra,
     )
     foundation_approval_subject(plan)
     if (

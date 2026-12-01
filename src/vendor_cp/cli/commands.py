@@ -34,6 +34,10 @@ from vendor_cp.cli.io import Result, read_bytes, read_secret
 from vendor_cp.cli.runtime import platform_db
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from sqlalchemy.orm import Session
+
     from vendor_cp.deployment.candidate_materials import CandidateMaterialProbeResult
 
 
@@ -479,6 +483,60 @@ def release_record_deploy_unit(args: argparse.Namespace) -> Result:
             data={"replayed": outcome.replayed},
             references=references,
         )
+
+
+def release_sign_evidence(args: argparse.Namespace) -> Result:
+    """Sign release evidence for one checked CI run (attended, per release).
+
+    Refuses `custody_not_configured` until a release-evidence custody exists,
+    before `gh` is run. Prints the evidence file name and its sha256 only.
+    """
+    import hashlib
+
+    from vendor_cp.release_evidence import evidence_signing as ev
+
+    try:
+        envelope = ev.sign_checked_run(
+            ev.PinnedGh(args.gh_path, args.gh_sha256),
+            ev.RunExpectation(
+                repository=args.repository,
+                workflow_path=args.workflow_path,
+                source_revision=args.source_revision,
+                run_id=args.run_id,
+            ),
+        )
+    except ev.GhRunRefused as error:
+        raise refuse("owner.plan_refused", f"refused: {error.code}") from None
+    except Exception as error:  # noqa: BLE001
+        from vendor_cp.deployment.evidence_producer import EvidenceRefused
+        from vendor_cp.deployment.target_refusals import FoundationBindingsUnavailable
+
+        if isinstance(error, FoundationBindingsUnavailable):
+            raise refuse("config.missing", f"{error.code}: {error}") from None
+        if isinstance(error, EvidenceRefused):
+            raise refuse("owner.plan_refused", f"refused: {error.refusal}") from None
+        raise
+    raw = json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()
+    import os
+    from pathlib import Path
+
+    directory = Path(args.out_dir)
+    name = f"release-evidence-{args.source_revision}.json"
+    fd = os.open(
+        directory / name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o600,
+    )
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(raw)
+    return Result(
+        command="release sign-evidence",
+        references={
+            "evidence_file": name,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "revision": args.source_revision,
+        },
+    )
 
 
 def release_verify_held_documents(args: argparse.Namespace) -> Result:
@@ -981,6 +1039,18 @@ def deployment_set_desired_state(args: argparse.Namespace) -> Result:
         set_target_desired_state,
     )
 
+    params: dict[str, object] | None = None
+    if getattr(args, "descriptor_path", None) is None and getattr(args, "param", None):
+        raise refuse("usage.invalid_argument", "--param needs --descriptor-path")
+    if getattr(args, "descriptor_path", None) is not None:
+        params = {}
+        for item in args.param:
+            name, sep, value = item.partition("=")
+            if not sep or not name or name in params:
+                raise refuse(
+                    "usage.invalid_argument", "--param is NAME=VALUE, once per name"
+                )
+            params[name] = value
     raw = read_bytes(args.spec, what="desired deployment spec")
     try:
         spec = json.loads(raw)
@@ -1006,6 +1076,8 @@ def deployment_set_desired_state(args: argparse.Namespace) -> Result:
                 licence_ref=args.licence_ref,
                 expected_version=args.expect_record_version,
                 actor_ref=args.actor_ref,
+                descriptor_path=getattr(args, "descriptor_path", None),
+                params=params,
             ),
         )
         return Result(
@@ -1034,12 +1106,33 @@ def deployment_targets(args: argparse.Namespace) -> Result:
 
 def deployment_propose(args: argparse.Namespace) -> Result:
     """Freeze the target's desired state, and print what an approval must bind to."""
+    from vendor_cp.deployment import descriptor_plans
     from vendor_cp.deployment.adapter import (
         ProposePlanRequest,
         propose_deployment_plan,
+        read_target,
     )
 
+    descriptor_flags = (
+        args.operation,
+        args.descriptor_digest,
+        args.execution_plan_digest,
+        args.lease_ttl,
+        args.loopback_port,
+    )
     with platform_db() as db:
+        # The one read before the refusal: only the target's own `deploy_unit`
+        # marker (derived by Control from a verified descriptor) selects the
+        # descriptor path. Every other target refuses exactly as before.
+        if descriptor_plans.is_descriptor_backed(read_target(db, UUID(args.target_id))):
+            return _descriptor_propose(db, args)
+        if any(value is not None for value in descriptor_flags):
+            raise refuse(
+                "usage.invalid_argument",
+                "--operation/--descriptor-digest/--execution-plan-digest/"
+                "--lease-ttl/--loopback-port apply only to a descriptor-backed "
+                "target",
+            )
         plan = propose_deployment_plan(
             db,
             ProposePlanRequest(
@@ -1068,6 +1161,91 @@ def deployment_propose(args: argparse.Namespace) -> Result:
         )
 
 
+def _descriptor_propose(db: Session, args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.descriptor_plans import (
+        ProposeDescriptorPlan,
+        propose_descriptor_plan,
+    )
+    from vendor_cp.deployment.release_descriptor_source import (
+        CatalogueReleaseDescriptorSource,
+    )
+
+    missing = [
+        flag
+        for flag, value in (
+            ("--operation", args.operation),
+            ("--descriptor-digest", args.descriptor_digest),
+            ("--execution-plan-digest", args.execution_plan_digest),
+            ("--lease-ttl", args.lease_ttl),
+        )
+        if value is None
+    ]
+    if missing:
+        raise refuse(
+            "usage.missing_input",
+            "a descriptor-backed plan needs " + ", ".join(missing),
+        )
+    plan = propose_descriptor_plan(
+        db,
+        ProposeDescriptorPlan(
+            command_id=args.command_id,
+            target_id=UUID(args.target_id),
+            operation=args.operation,
+            descriptor_digest=args.descriptor_digest,
+            execution_plan_digest=args.execution_plan_digest,
+            approval_policy_code=args.policy_code,
+            approval_policy_version=args.policy_version,
+            lease_ttl_seconds=args.lease_ttl,
+            loopback_port=args.loopback_port,
+            actor_ref=args.actor_ref,
+        ),
+        release_source=CatalogueReleaseDescriptorSource(),
+    )
+    return Result(
+        command="deployment propose",
+        data=_fields(plan),
+        references={
+            "plan_id": str(plan.plan_id),
+            "plan_digest": plan.plan_digest,
+            "approval_subject_type": plan.approval_subject_type,
+            "approval_subject_id": plan.approval_subject_id,
+            "approval_content_hash": plan.approval_content_hash,
+        },
+        message=(
+            "open an approval request against approval_subject_type / "
+            "approval_subject_id / approval_content_hash, have it decided, "
+            "then run `deployment authorize`"
+        ),
+    )
+
+
+def _open_custody(args: argparse.Namespace) -> object:
+    """Transit custody for this one act, or the refusal that names it."""
+    import sys
+
+    from vendor_cp.deployment.dispatch_issuer import open_custody
+    from vendor_cp.deployment.target_refusals import FoundationBindingsUnavailable
+
+    if args.custody != "transit" or not args.custody_config:
+        raise refuse(
+            "config.missing",
+            "custody_not_configured: --custody transit and --custody-config "
+            "are required (the token is piped on stdin)",
+        )
+    try:
+        return open_custody(args.custody_config, sys.stdin.buffer)
+    except FoundationBindingsUnavailable as error:
+        raise refuse("config.invalid", f"custody refused: {error.code}") from None
+
+
+def _custody_refusal(error: Exception) -> Exception:
+    from vendor_cp.deployment.target_refusals import FoundationBindingsUnavailable
+
+    if isinstance(error, FoundationBindingsUnavailable):
+        return refuse("owner.provider_not_permitted", f"{error.code}: {error}")
+    return error
+
+
 def deployment_authorize(args: argparse.Namespace) -> Result:
     """Carry the approval into the frozen plan and request the rollout.
 
@@ -1076,9 +1254,30 @@ def deployment_authorize(args: argparse.Namespace) -> Result:
     canonical descriptor and its own execution report. It is the reason this
     command exists.
     """
-    from vendor_cp.deployment.adapter import AuthorizeRequest, authorize_deployment
+    from vendor_cp.deployment import descriptor_plans
+    from vendor_cp.deployment.adapter import (
+        AuthorizeRequest,
+        authorize_deployment,
+        read_plan,
+        read_target,
+    )
 
+    descriptor_flags = (
+        args.expires_at,
+        args.custody,
+        args.custody_config,
+        args.envelope_out,
+    )
     with platform_db() as db:
+        plan_view = read_plan(db, UUID(args.plan_id))
+        if descriptor_plans.is_descriptor_backed(read_target(db, plan_view.target_id)):
+            return _descriptor_authorize(db, args)
+        if any(value is not None for value in descriptor_flags):
+            raise refuse(
+                "usage.invalid_argument",
+                "--expires-at/--custody/--custody-config/--envelope-out apply "
+                "only to a descriptor-backed target",
+            )
         receipt = authorize_deployment(
             db,
             AuthorizeRequest(
@@ -1102,6 +1301,173 @@ def deployment_authorize(args: argparse.Namespace) -> Result:
                 "approval_decision_ref": receipt.approval_decision_ref,
             },
         )
+
+
+def _descriptor_authorize(db: Session, args: argparse.Namespace) -> Result:
+    from datetime import datetime
+
+    from vendor_cp.deployment import descriptor_plans
+
+    if not args.expires_at or not args.envelope_out:
+        raise refuse(
+            "usage.missing_input",
+            "a descriptor-backed authorization needs --expires-at and --envelope-out",
+        )
+    try:
+        expires = datetime.fromisoformat(args.expires_at)
+    except ValueError:
+        raise refuse("usage.invalid_argument", "--expires-at is not ISO-8601") from None
+    custody = _open_custody(args)
+    try:
+        outcome = descriptor_plans.authorize_descriptor_plan(
+            db,
+            command_id=args.command_id,
+            plan_id=UUID(args.plan_id),
+            approval_request_id=UUID(args.approval_request_id),
+            rollout_ref=args.rollout_ref,
+            authorization_expires_at=expires,
+            custody=custody,  # type: ignore[arg-type]
+        )
+        path = descriptor_plans.write_envelope(
+            args.envelope_out, outcome.envelope_bytes
+        )
+    except Exception as error:  # noqa: BLE001 - re-raised, possibly translated
+        raise _custody_refusal(error) from None
+    return Result(
+        command="deployment authorize",
+        data={"envelope_file": str(path)},
+        references={
+            "rollout_id": str(outcome.rollout_id),
+            "rollout_ref": outcome.rollout_ref,
+            "envelope_digest": outcome.envelope_digest,
+        },
+        message="the signed envelope is public; the file is 0600 and create-only",
+    )
+
+
+def deployment_dispatch(args: argparse.Namespace) -> Result:
+    """Dispatch an authorized rollout of a descriptor-backed target."""
+    from vendor_cp.deployment import descriptor_plans
+    from vendor_cp.deployment.adapter import read_target
+
+    with platform_db() as db:
+        target = read_target(db, UUID(args.target_id))
+        if not descriptor_plans.is_descriptor_backed(target):
+            raise refuse(
+                "owner.plan_refused",
+                "deployment dispatch applies only to a descriptor-backed target",
+            )
+        custody = _open_custody(args)
+        try:
+            attempt = descriptor_plans.dispatch_descriptor_rollout(
+                db,
+                command_id=args.command_id,
+                target_id=target.id,
+                rollout_ref=args.rollout_ref,
+                custody=custody,  # type: ignore[arg-type]
+            )
+        except Exception as error:  # noqa: BLE001
+            raise _custody_refusal(error) from None
+    return Result(
+        command="deployment dispatch",
+        data={"attempt_no": attempt.attempt_no},
+        references={
+            "dispatch_id": attempt.dispatch_id,
+            "rollout_id": str(attempt.rollout_id),
+        },
+    )
+
+
+def _enrolment(call: Callable[[], dict[str, str]]) -> dict[str, str]:
+    from vendor_cp.deployment.host_enrolment import HostEnrolmentRefused
+
+    try:
+        return call()
+    except HostEnrolmentRefused as error:
+        raise refuse("owner.transition_refused", f"refused: {error.code}") from None
+
+
+def deployment_host_attester_challenge(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import new_attester_challenge
+
+    return Result(
+        command="deployment host-attester-challenge",
+        data={"nonce": new_attester_challenge()},
+        message="sign the possession message over this nonce with the transit key",
+    )
+
+
+def deployment_enrol_host_attester(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import enrol_host_attester
+
+    raw = read_bytes(args.request_file, what="host attester enrolment request")
+    try:
+        request = json.loads(raw)
+    except json.JSONDecodeError:
+        raise refuse("usage.invalid_argument", "the request is not JSON") from None
+    with platform_db() as db:
+        data = _enrolment(lambda: enrol_host_attester(db, request))
+        db.commit()
+    return Result(
+        command="deployment enrol-host-attester",
+        references={
+            "host_id": data["host_id"],
+            "enrolment_uuid": data["enrolment_uuid"],
+            "fingerprint": data["fingerprint"],
+        },
+        data={"rotated": data["rotated"]},
+    )
+
+
+def deployment_enrol_presentation_key(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import enrol_presentation_key
+
+    with platform_db() as db:
+        data = _enrolment(
+            lambda: enrol_presentation_key(
+                db,
+                command_id=args.command_id,
+                target_id=UUID(args.target_id),
+                key_id=args.key_id,
+                public_key_b64url=args.public_key_b64url,
+            )
+        )
+        db.commit()
+    return Result(
+        command="deployment enrol-presentation-key",
+        references=data,
+        message="enrolled PENDING: activate it only after possession is proven",
+    )
+
+
+def deployment_bind_target_host(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import bind_host
+
+    with platform_db() as db:
+        data = _enrolment(
+            lambda: bind_host(db, target_id=UUID(args.target_id), host_id=args.host_id)
+        )
+        db.commit()
+    return Result(command="deployment bind-target-host", references=data)
+
+
+def deployment_set_admission_policy(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import set_admission_policy
+
+    with platform_db() as db:
+        data = _enrolment(
+            lambda: set_admission_policy(
+                db,
+                target_id=UUID(args.target_id),
+                candidate_root_subject=args.candidate_root_subject,
+                candidate_audience=args.candidate_audience,
+                installed_audience=args.installed_audience,
+                expected_foundation_package=args.expected_foundation_package,
+                revise=args.revise,
+            )
+        )
+        db.commit()
+    return Result(command="deployment set-admission-policy", references=data)
 
 
 def deployment_plan(args: argparse.Namespace) -> Result:
