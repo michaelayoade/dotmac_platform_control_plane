@@ -1023,8 +1023,8 @@ def verified_dispatch_materials(runtime: TargetRuntime) -> Mapping[str, Any]:
     """`GET materials`, verified: the signed answer, the envelope and the plan.
 
     Believed only when: the CP response key signed the answer (the client); the
-    document has the `materials/2` shape (Control a19's check) and every unsigned field agrees with the
-    signed statement; the statement is signed by exactly the pinned dispatch
+    document has the `materials/2` shape (Control a19's check) and every
+    unsigned field agrees with the signed statement; the statement is signed by exactly the pinned dispatch
     identity; and the dispatch, target and plan digest equal the ones the agent
     handed this process. A mismatch refuses naming the input, never a value.
     """
