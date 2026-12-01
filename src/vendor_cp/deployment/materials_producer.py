@@ -67,7 +67,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CONTEXT_FILE",
-    "open_transit_custody",
+    "open_custody",
     "CONTEXT_KEYS",
     "DISPATCH_FILE",
     "Custody",
@@ -119,9 +119,7 @@ _DispatchSigner = CustodyDispatchSigner
 _require_custody = require_custody
 
 
-def open_transit_custody(
-    config_path: str, stdin: Any = None, *, owner_uid: int = 0
-) -> Custody:
+def open_custody(config_path: str, stdin: Any = None, *, owner_uid: int = 0) -> Custody:
     """Transit custody for ONE operator command (token piped on stdin).
 
     The one place besides `main` that imports `transit_custody`: that module is

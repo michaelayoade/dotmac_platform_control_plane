@@ -513,6 +513,17 @@ def build_parser() -> _Parser:
     )
     desired.add_argument("--licence-ref")
     desired.add_argument(
+        "--descriptor-path",
+        help="descriptor-backed target: the released deploy-unit.toml path",
+    )
+    desired.add_argument(
+        "--param",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="descriptor-backed target: one typed param (repeatable)",
+    )
+    desired.add_argument(
         "--expect-record-version",
         type=int,
         help="refuse unless the target is still at exactly this record version",
@@ -532,6 +543,12 @@ def build_parser() -> _Parser:
     propose.add_argument("--policy-code", required=True)
     propose.add_argument("--policy-version", type=int, required=True)
     propose.add_argument("--actor-ref")
+    # Descriptor-backed targets only (AB-11); every other target still refuses.
+    propose.add_argument("--operation", choices=("deploy", "rollback", "run_job"))
+    propose.add_argument("--descriptor-digest")
+    propose.add_argument("--execution-plan-digest")
+    propose.add_argument("--lease-ttl", type=int)
+    propose.add_argument("--loopback-port", type=int)
     propose.set_defaults(handler=commands.deployment_propose)
 
     authorize = _command(
@@ -542,7 +559,12 @@ def build_parser() -> _Parser:
     )
     authorize.add_argument("--command-id", required=True)
     authorize.add_argument("--plan-id", required=True)
-    authorize.add_argument("--approval-request-id", required=True)
+    authorize.add_argument(
+        "--approval-request-id",
+        "--decision-ref",
+        dest="approval_request_id",
+        required=True,
+    )
     authorize.add_argument("--rollout-ref", required=True)
     authorize.add_argument("--reason")
     authorize.add_argument("--actor-ref")
@@ -551,7 +573,28 @@ def build_parser() -> _Parser:
         help="refuse with exit 6 unless the frozen plan digest is exactly this",
     )
     authorize.add_argument("--expect-plan-version", type=int)
+    # Descriptor-backed targets only (AB-11): custody signs; the transit token
+    # is piped on stdin, never on argv.
+    authorize.add_argument("--expires-at", help="ISO-8601, aware, within 4 hours")
+    authorize.add_argument("--custody", choices=("transit",))
+    authorize.add_argument("--custody-config")
+    authorize.add_argument(
+        "--envelope-out", help="create-only 0600 file for the signed envelope"
+    )
     authorize.set_defaults(handler=commands.deployment_authorize)
+
+    dispatch_cmd = _command(
+        deployment_sub,
+        "deployment",
+        "dispatch",
+        "dispatch an authorized rollout of a descriptor-backed target",
+    )
+    dispatch_cmd.add_argument("--command-id", required=True)
+    dispatch_cmd.add_argument("--target-id", required=True)
+    dispatch_cmd.add_argument("--rollout-ref", required=True)
+    dispatch_cmd.add_argument("--custody", choices=("transit",), required=True)
+    dispatch_cmd.add_argument("--custody-config", required=True)
+    dispatch_cmd.set_defaults(handler=commands.deployment_dispatch)
 
     plan = _command(deployment_sub, "deployment", "plan", "read a plan")
     plan.add_argument("plan_id")

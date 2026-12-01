@@ -363,14 +363,23 @@ OWNERS: Final[tuple[Owner, ...]] = (
         "vendor_cp.deployment.adapter",
         "propose_deployment_plan",
         True,
-        "refused until Gate 3 (ADR-0013 A6.4): would freeze an immutable plan",
+        "refused (ADR-0013 A6.4) except for a descriptor-backed target, which "
+        "freezes through descriptor_plans.propose_descriptor_plan",
     ),
     Owner(
         "deployment authorize",
         "vendor_cp.deployment.adapter",
         "authorize_deployment",
         True,
-        "refused until Gate 3 (ADR-0013 A6.4): would approve and roll out",
+        "refused (ADR-0013 A6.4) except for a descriptor-backed target, which "
+        "approves and rolls out via descriptor_plans.authorize_descriptor_plan",
+    ),
+    Owner(
+        "deployment dispatch",
+        "vendor_cp.deployment.descriptor_plans",
+        "dispatch_descriptor_rollout",
+        True,
+        "dispatch an authorized rollout of a descriptor-backed target",
     ),
     Owner(
         "deployment plan",

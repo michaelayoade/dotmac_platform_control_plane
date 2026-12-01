@@ -386,6 +386,11 @@ class DesiredStateRequest:
     #: target's `record_version`. A mismatch is the MODULE's refusal, not ours.
     expected_version: int | None = None
     actor_ref: str | None = None
+    #: Descriptor-backed desired state (AB-11): the repository path of the
+    #: released `deploy-unit.toml`, and the typed params. Control resolves and
+    #: re-verifies the descriptor; neither is read here.
+    descriptor_path: str | None = None
+    params: Mapping[str, object] | None = None
 
 
 def register_deployment_target(
@@ -433,20 +438,31 @@ def set_target_desired_state(db: Session, request: DesiredStateRequest) -> Targe
     That is the seductive one — it looks like an optimisation and it is a
     second answer to whether a plan is worth proposing, which is upstream's.
     """
-    return set_desired_state(
-        db,
-        SetDesiredStateCommand(
-            command_id=request.command_id,
-            target_id=request.target_id,
-            desired=DesiredDeployment(
-                release_ref=request.release_ref,
-                spec=dict(request.spec),
-                licence_ref=request.licence_ref,
-                # No brand reference: see `DesiredStateRequest` above.
-            ),
-            expected_version=request.expected_version,
-            actor_ref=request.actor_ref,
+    command = SetDesiredStateCommand(
+        command_id=request.command_id,
+        target_id=request.target_id,
+        desired=DesiredDeployment(
+            release_ref=request.release_ref,
+            spec=dict(request.spec),
+            licence_ref=request.licence_ref,
+            # No brand reference: see `DesiredStateRequest` above.
         ),
+        expected_version=request.expected_version,
+        actor_ref=request.actor_ref,
+        **(
+            {"descriptor_path": request.descriptor_path, "params": request.params}
+            if request.descriptor_path is not None
+            else {}
+        ),
+    )
+    if request.descriptor_path is None:
+        return set_desired_state(db, command)
+    from vendor_cp.deployment.release_descriptor_source import (
+        CatalogueReleaseDescriptorSource,
+    )
+
+    return set_desired_state(
+        db, command, release_source=CatalogueReleaseDescriptorSource()
     )
 
 
