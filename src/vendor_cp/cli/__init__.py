@@ -286,6 +286,24 @@ def build_parser() -> _Parser:
     record_deploy_unit.add_argument("--product-spec-digest")
     record_deploy_unit.set_defaults(handler=commands.release_record_deploy_unit)
 
+    sign_evidence = _command(
+        release_sub,
+        "release",
+        "sign-evidence",
+        "check a CI run through a pinned gh, then sign its release evidence",
+    )
+    for flag in (
+        "--repository",
+        "--workflow-path",
+        "--source-revision",
+        "--run-id",
+        "--gh-path",
+        "--gh-sha256",
+        "--out-dir",
+    ):
+        sign_evidence.add_argument(flag, required=True)
+    sign_evidence.set_defaults(handler=commands.release_sign_evidence)
+
     verify_held = _command(
         release_sub,
         "release",

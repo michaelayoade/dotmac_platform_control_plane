@@ -170,6 +170,13 @@ OWNERS: Final[tuple[Owner, ...]] = (
         "catalogue a release's deploy-unit.toml and product.toml",
     ),
     Owner(
+        "release sign-evidence",
+        "vendor_cp.release_evidence.evidence_signing",
+        "sign_checked_run",
+        True,
+        "check a CI run through a pinned gh, then sign ReleaseEvidence.v1 via custody",
+    ),
+    Owner(
         "release verify-held-documents",
         "vendor_cp.release_evidence.deploy_unit",
         "verify_held_documents",

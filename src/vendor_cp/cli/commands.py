@@ -485,6 +485,60 @@ def release_record_deploy_unit(args: argparse.Namespace) -> Result:
         )
 
 
+def release_sign_evidence(args: argparse.Namespace) -> Result:
+    """Sign release evidence for one checked CI run (attended, per release).
+
+    Refuses `custody_not_configured` until a release-evidence custody exists,
+    before `gh` is run. Prints the evidence file name and its sha256 only.
+    """
+    import hashlib
+
+    from vendor_cp.release_evidence import evidence_signing as ev
+
+    try:
+        envelope = ev.sign_checked_run(
+            ev.PinnedGh(args.gh_path, args.gh_sha256),
+            ev.RunExpectation(
+                repository=args.repository,
+                workflow_path=args.workflow_path,
+                source_revision=args.source_revision,
+                run_id=args.run_id,
+            ),
+        )
+    except ev.GhRunRefused as error:
+        raise refuse("owner.plan_refused", f"refused: {error.code}") from None
+    except Exception as error:  # noqa: BLE001
+        from vendor_cp.deployment.evidence_producer import EvidenceRefused
+        from vendor_cp.deployment.target_refusals import FoundationBindingsUnavailable
+
+        if isinstance(error, FoundationBindingsUnavailable):
+            raise refuse("config.missing", f"{error.code}: {error}") from None
+        if isinstance(error, EvidenceRefused):
+            raise refuse("owner.plan_refused", f"refused: {error.refusal}") from None
+        raise
+    raw = json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()
+    import os
+    from pathlib import Path
+
+    directory = Path(args.out_dir)
+    name = f"release-evidence-{args.source_revision}.json"
+    fd = os.open(
+        directory / name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o600,
+    )
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(raw)
+    return Result(
+        command="release sign-evidence",
+        references={
+            "evidence_file": name,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "revision": args.source_revision,
+        },
+    )
+
+
 def release_verify_held_documents(args: argparse.Namespace) -> Result:
     """Restore read-back: every document attestation resolves to matching bytes."""
     from vendor_cp.config import vendor_settings
