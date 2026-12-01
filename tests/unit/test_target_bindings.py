@@ -339,7 +339,7 @@ def _request(trace: _Trace, *, ref: str | None = None) -> _Request:
 
 def _patch_static(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        fb, "release_evidence_trust", lambda env: ("policy", "verifier")
+        fb, "release_evidence_trust", lambda env, owner_uid=0: ("policy", "verifier")
     )
     monkeypatch.setattr(fb, "load_control_identities", lambda env, owner_uid=0: "ids")
     package = ModuleType("dotmac_deployment_foundation")
@@ -426,7 +426,9 @@ def test_the_static_identity_proofs_run_before_anything_else(
     _patch_static(monkeypatch)
     order: list[str] = []
     monkeypatch.setattr(
-        fb, "release_evidence_trust", lambda env: order.append("evidence") or (1, 2)
+        fb,
+        "release_evidence_trust",
+        lambda env, owner_uid=0: order.append("evidence") or (1, 2),
     )
     monkeypatch.setattr(
         fb, "load_control_identities", lambda env, owner_uid=0: order.append("ids")
@@ -434,7 +436,7 @@ def test_the_static_identity_proofs_run_before_anything_else(
     fb.bindings(environ=_STATIC)
     assert order == ["evidence", "ids"]
 
-    def refuse(env: Any) -> Any:
+    def refuse(env: Any, owner_uid: int = 0) -> Any:
         raise FoundationBindingsUnavailable("evidence", code=TargetRefusal.UNSPECIFIED)
 
     monkeypatch.setattr(fb, "release_evidence_trust", refuse)

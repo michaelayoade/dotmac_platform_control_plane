@@ -142,7 +142,7 @@ _PROBE = """
 import json, sys, types
 sys.path.insert(0, {src!r})
 from vendor_cp.deployment import foundation_bindings as fb
-fb.release_evidence_trust = lambda env: ("policy", "verifier")
+fb.release_evidence_trust = lambda env, owner_uid=0: ("policy", "verifier")
 fb.load_control_identities = lambda env, owner_uid=0: "ids"
 package = types.ModuleType("dotmac_deployment_foundation")
 sub = types.ModuleType("dotmac_deployment_foundation.execution_bindings")

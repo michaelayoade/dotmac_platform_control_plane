@@ -309,7 +309,9 @@ def bindings(
             code=TargetRefusal.UNSPECIFIED,
         )
     # Static files only: no connection, no network, no dispatch.
-    evidence_policy, evidence_verifier = release_evidence_trust(env)
+    evidence_policy, evidence_verifier = release_evidence_trust(
+        env, owner_uid=owner_uid
+    )
     identities = load_control_identities(env, owner_uid=owner_uid)
     runtime = TargetRuntime(
         env,
