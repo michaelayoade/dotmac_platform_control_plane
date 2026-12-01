@@ -19,12 +19,12 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from dotmac_deployment_control import target_api as c
 from dotmac_kernel.idempotency_models import PlatformIdempotencyRecord
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
-from vendor_cp.deployment.target_api import contract as c
 from vendor_cp.deployment.target_api.auth import AuthenticatedCall, TargetPrincipal
 from vendor_cp.deployment.target_api.consumption import (
     CONSUME_LEDGER_SCOPE,

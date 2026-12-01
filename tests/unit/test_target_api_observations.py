@@ -150,3 +150,88 @@ def test_an_unreadable_body_is_still_forwarded_to_control(db: Session) -> None:
     assert response.status_code == 200
     assert len(forwarded) == 1
     assert _audit(db) == []
+
+
+# ── the REAL Control parsers (CP pins a18: the a17 reader is gone) ──────────
+
+
+def _agent_vectors() -> dict[str, Any]:
+    import json
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1] / "fixtures/target_api/target_api_v2.json"
+    )
+    return json.loads(path.read_bytes())["agent_observation"]  # type: ignore[no-any-return]
+
+
+def test_claims_are_read_by_controls_own_parser_from_every_valid_envelope() -> None:
+    from vendor_cp.deployment.target_api.credentials import observation_claims
+
+    rows = _agent_vectors()["ok"]
+    assert rows
+    for row in rows:
+        claims = observation_claims(row["wire_utf8"].encode("utf-8"))
+        statement = row["statement"]
+        assert claims == (statement["key_id"], statement["target_ref"])
+
+
+def test_a_body_control_cannot_parse_has_no_claims_and_is_still_forwarded() -> None:
+    from vendor_cp.deployment.target_api.credentials import observation_claims
+
+    refused = _agent_vectors()["refused_parse"]
+    assert refused
+    for row in refused:
+        assert observation_claims(bytes.fromhex(row["body_hex"])) is None, row["name"]
+    # looks like an envelope to a hand-rolled reader, is not one to Control's
+    assert observation_claims(b'{"statement":{},"signature":"s"}') is None
+    assert observation_claims(b'{"statement":{"key_id":"k"},"signature":"s"}') is None
+
+
+def _post_real(
+    db: Session, body: bytes, credential_id: str, forwarded: list[Any]
+) -> Any:
+    runtime = build_runtime(
+        directory=StaticDirectory(
+            record(public_key_b64u=_pub(), credential_id=credential_id)
+        ),
+        response_seed=_RESPONSE_SEED,
+        handlers=TargetApiHandlers(
+            consumption=ConsumptionService(UnwiredBackend()),
+            materials=MaterialsHandler(None),
+            observations=ObservationHandler(
+                ControlObservationSink(record=lambda s, cmd: forwarded.append(cmd))
+            ),
+        ),
+        session=db,
+    )
+    path = f"{BASE}/targets/{TARGET}/observations"
+    return send(
+        client_for(runtime),
+        method="POST",
+        path=path,
+        body=body,
+        headers=request_headers(
+            b64u(_SEED),
+            method="POST",
+            path=path,
+            body=body,
+            credential_id=credential_id,
+            nonce=f"{2:032x}",
+        ),
+    )
+
+
+def test_a_real_envelope_signed_for_another_credential_is_refused_before_control(
+    db: Session,
+) -> None:
+    """The principal check on REAL bytes, with the default (Control's) parser."""
+    row = _agent_vectors()["ok"][0]
+    assert row["statement"]["key_id"] == "cred-0001"
+    forwarded: list[Any] = []
+    response = _post_real(db, row["wire_utf8"].encode("utf-8"), "cred-9999", forwarded)
+    assert (response.status_code, response.json()["error"]) == (
+        403,
+        "observation_principal_mismatch",
+    )
+    assert forwarded == []

@@ -83,6 +83,7 @@ from vendor_cp.deployment_profile import (
     PRODUCTION_BOOTSTRAP,
     PRODUCTION_COMPOSED_V1,
     PRODUCTION_DEPLOY_CONTROL_V1,
+    PRODUCTION_DEPLOY_CONTROL_V2,
     PRODUCTION_KEYLESS_V1,
     PROFILE_ENV_VAR,
     PROFILES,
@@ -602,6 +603,7 @@ def test_keyless_profile_adds_only_deploy_agent_to_bootstrap() -> None:
         "deploy_agent"
     }
     assert profile.withheld_surfaces == {
+        "deploy_target_api",
         "deployment_control",
         "licence_delivery",
         "offers",
@@ -698,6 +700,59 @@ def test_m4_profile_publishes_control_surface_and_preserves_bootstrap_routes() -
     assert "/health/ready" in paths
 
 
+TARGET_API_PREFIX = "/platform/deploy/target/v1"
+
+
+def test_the_target_router_is_mounted_by_m4_v2_and_by_no_other_profile() -> None:
+    """AB12-S: `deploy_target_api` is published by exactly one profile.
+
+    Every other profile WITHHOLDS it (so the router is not in its route table at
+    all), M4 v2 inventories it, and v2 adds nothing to v1 but that surface.
+    """
+    v1 = deployment_profile(PRODUCTION_DEPLOY_CONTROL_V1)
+    v2 = deployment_profile(PRODUCTION_DEPLOY_CONTROL_V2)
+    assert v2.version == "1" and v2.production_accepted and not v2.laboratory
+    assert set(v2.surface_inventory) == set(v1.surface_inventory) | {
+        "deploy_target_api"
+    }
+    assert v2.withheld_surfaces == v1.withheld_surfaces - {"deploy_target_api"}
+    for profile in PROFILES:
+        mounted = "deploy_target_api" in profile.surface_inventory
+        assert mounted == (profile.code == PRODUCTION_DEPLOY_CONTROL_V2), profile.code
+        assert profile.exposes("deploy_target_api") == mounted, profile.code
+    for profile in PROFILES:
+        paths = _paths(profile.code)
+        assert bool(_under(paths, TARGET_API_PREFIX)) == (
+            profile.code == PRODUCTION_DEPLOY_CONTROL_V2
+        ), profile.code
+
+
+def test_m4_v2_adds_only_the_target_router_to_m4_v1() -> None:
+    v2 = _route_signatures(
+        assembly.build_spec(deployment_profile(PRODUCTION_DEPLOY_CONTROL_V2))
+    )
+    v1 = _route_signatures(
+        assembly.build_spec(deployment_profile(PRODUCTION_DEPLOY_CONTROL_V1))
+    )
+    added = v2 - v1
+    assert added, "the target router must really be there"
+    assert {s[0] for s in added} == {f"{TARGET_API_PREFIX}/{{rest:path}}"}
+    assert v1 - v2 == set()
+
+
+def test_m4_v2_is_declared_not_adopted() -> None:
+    root = Path(__file__).resolve().parents[2]
+    for relative in (
+        "scripts/deploy_production.sh",
+        "src/vendor_cp/deployment/candidate_compose_inputs.py",
+        "src/vendor_cp/deployment/cp_transition_host.py",
+        ".github/candidate/acceptance.sh",
+    ):
+        assert PRODUCTION_DEPLOY_CONTROL_V2 not in (root / relative).read_text(), (
+            relative
+        )
+
+
 def test_m4_profile_is_declared_not_adopted() -> None:
     """Adoption is its own governed act: no script or input names it yet."""
     root = Path(__file__).resolve().parents[2]
@@ -707,9 +762,9 @@ def test_m4_profile_is_declared_not_adopted() -> None:
         "src/vendor_cp/deployment/cp_transition_host.py",
         ".github/candidate/acceptance.sh",
     ):
-        assert (
-            PRODUCTION_DEPLOY_CONTROL_V1 not in (root / relative).read_text()
-        ), relative
+        assert PRODUCTION_DEPLOY_CONTROL_V1 not in (root / relative).read_text(), (
+            relative
+        )
 
 
 def test_production_composed_v1_publishes_exactly_its_declared_inventory() -> None:

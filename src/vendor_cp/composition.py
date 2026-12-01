@@ -26,6 +26,9 @@ from vendor_cp.approvals.declaration import declaration as approvals_declaration
 from vendor_cp.console.declaration import declaration as console_declaration
 from vendor_cp.contracts.declaration import declaration as contracts_declaration
 from vendor_cp.deploy_agent.declaration import declaration as deploy_agent_declaration
+from vendor_cp.deploy_target_api.declaration import (
+    declaration as deploy_target_api_declaration,
+)
 from vendor_cp.licensing.declaration import declaration as licensing_declaration
 from vendor_cp.offers.declaration import declaration as offers_declaration
 from vendor_cp.provisioning.declaration import declaration as provisioning_declaration
@@ -90,6 +93,7 @@ VENDOR_DECLARATIONS: tuple[FeatureManifest | ModuleManifest, ...] = (
     provisioning_declaration,
     withdrawal_conflicts_declaration,
     deploy_agent_declaration,
+    deploy_target_api_declaration,
 )
 
 COMPOSED_DECLARATIONS: tuple[FeatureManifest | ModuleManifest, ...] = (
