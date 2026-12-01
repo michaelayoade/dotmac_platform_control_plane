@@ -34,6 +34,8 @@ from vendor_cp.cli.io import Result, read_bytes, read_secret
 from vendor_cp.cli.runtime import platform_db
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sqlalchemy.orm import Session
 
     from vendor_cp.deployment.candidate_materials import CandidateMaterialProbeResult
@@ -1320,6 +1322,98 @@ def deployment_dispatch(args: argparse.Namespace) -> Result:
             "rollout_id": str(attempt.rollout_id),
         },
     )
+
+
+def _enrolment(call: Callable[[], dict[str, str]]) -> dict[str, str]:
+    from vendor_cp.deployment.host_enrolment import HostEnrolmentRefused
+
+    try:
+        return call()
+    except HostEnrolmentRefused as error:
+        raise refuse("owner.transition_refused", f"refused: {error.code}") from None
+
+
+def deployment_host_attester_challenge(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import new_attester_challenge
+
+    return Result(
+        command="deployment host-attester-challenge",
+        data={"nonce": new_attester_challenge()},
+        message="sign the possession message over this nonce with the transit key",
+    )
+
+
+def deployment_enrol_host_attester(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import enrol_host_attester
+
+    raw = read_bytes(args.request_file, what="host attester enrolment request")
+    try:
+        request = json.loads(raw)
+    except json.JSONDecodeError:
+        raise refuse("usage.invalid_argument", "the request is not JSON") from None
+    with platform_db() as db:
+        data = _enrolment(lambda: enrol_host_attester(db, request))
+        db.commit()
+    return Result(
+        command="deployment enrol-host-attester",
+        references={
+            "host_id": data["host_id"],
+            "enrolment_uuid": data["enrolment_uuid"],
+            "fingerprint": data["fingerprint"],
+        },
+        data={"rotated": data["rotated"]},
+    )
+
+
+def deployment_enrol_presentation_key(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import enrol_presentation_key
+
+    with platform_db() as db:
+        data = _enrolment(
+            lambda: enrol_presentation_key(
+                db,
+                command_id=args.command_id,
+                target_id=UUID(args.target_id),
+                key_id=args.key_id,
+                public_key_b64url=args.public_key_b64url,
+            )
+        )
+        db.commit()
+    return Result(
+        command="deployment enrol-presentation-key",
+        references=data,
+        message="enrolled PENDING: activate it only after possession is proven",
+    )
+
+
+def deployment_bind_target_host(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import bind_host
+
+    with platform_db() as db:
+        data = _enrolment(
+            lambda: bind_host(db, target_id=UUID(args.target_id), host_id=args.host_id)
+        )
+        db.commit()
+    return Result(command="deployment bind-target-host", references=data)
+
+
+def deployment_set_admission_policy(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import set_admission_policy
+
+    with platform_db() as db:
+        data = _enrolment(
+            lambda: set_admission_policy(
+                db,
+                target_id=UUID(args.target_id),
+                candidate_root_subject=args.candidate_root_subject,
+                candidate_audience=args.candidate_audience,
+                installed_audience=args.installed_audience,
+                expected_foundation_package=args.expected_foundation_package,
+                revise=args.revise,
+            )
+        )
+        db.commit()
+    return Result(command="deployment set-admission-policy", references=data)
 
 
 def deployment_plan(args: argparse.Namespace) -> Result:

@@ -596,6 +596,65 @@ def build_parser() -> _Parser:
     dispatch_cmd.add_argument("--custody-config", required=True)
     dispatch_cmd.set_defaults(handler=commands.deployment_dispatch)
 
+    # ── host admission enrolment (AB-10, CP side) ──────────────────────────
+    challenge = _command(
+        deployment_sub,
+        "deployment",
+        "host-attester-challenge",
+        "print a fresh nonce for the host attester key's possession proof",
+    )
+    challenge.set_defaults(handler=commands.deployment_host_attester_challenge)
+
+    enrol_attester = _command(
+        deployment_sub,
+        "deployment",
+        "enrol-host-attester",
+        "enrol a host's installed-host attester key as its root",
+    )
+    enrol_attester.add_argument(
+        "--request-file", required=True, help="closed JSON request (see the runbook)"
+    )
+    enrol_attester.set_defaults(handler=commands.deployment_enrol_host_attester)
+
+    enrol_pres = _command(
+        deployment_sub,
+        "deployment",
+        "enrol-presentation-key",
+        "enrol a host's presentation public key (stays pending)",
+    )
+    enrol_pres.add_argument("--command-id", required=True)
+    enrol_pres.add_argument("--target-id", required=True)
+    enrol_pres.add_argument("--key-id", required=True)
+    enrol_pres.add_argument("--public-key-b64url", required=True)
+    enrol_pres.set_defaults(handler=commands.deployment_enrol_presentation_key)
+
+    bind_host = _command(
+        deployment_sub,
+        "deployment",
+        "bind-target-host",
+        "bind a target to its fleet host",
+    )
+    bind_host.add_argument("--target-id", required=True)
+    bind_host.add_argument("--host-id", required=True)
+    bind_host.set_defaults(handler=commands.deployment_bind_target_host)
+
+    policy_cmd = _command(
+        deployment_sub,
+        "deployment",
+        "set-admission-policy",
+        "set or revise a target's host-admission policy",
+    )
+    for flag in (
+        "--target-id",
+        "--candidate-root-subject",
+        "--candidate-audience",
+        "--installed-audience",
+        "--expected-foundation-package",
+    ):
+        policy_cmd.add_argument(flag, required=True)
+    policy_cmd.add_argument("--revise", action="store_true")
+    policy_cmd.set_defaults(handler=commands.deployment_set_admission_policy)
+
     plan = _command(deployment_sub, "deployment", "plan", "read a plan")
     plan.add_argument("plan_id")
     plan.set_defaults(handler=commands.deployment_plan)
