@@ -60,6 +60,7 @@ __all__ = [
     "CustodyDispatchSigner",
     "check_expiry",
     "install_custody",
+    "open_custody",
     "issue_authorization",
     "issue_dispatch",
     "require_custody",
@@ -108,6 +109,22 @@ def require_custody() -> Custody:
             TargetRefusal.CUSTODY_NOT_CONFIGURED,
         )
     return _CUSTODY
+
+
+def open_custody(config_path: str, stdin: Any = None, *, owner_uid: int = 0) -> Custody:
+    """Transit custody for ONE operator command (token piped on stdin).
+
+    The CLI's `deployment authorize` / `deployment dispatch` reach
+    `transit_custody` through here. It is imported lazily, so the module stays
+    out of every online entrypoint (ADR-0009, architecture-tested); the allowed
+    importer set is `materials_producer` plus this issuance module. Contacts
+    nothing: the first sign call does.
+    """
+    from vendor_cp.deployment import transit_custody
+
+    config = transit_custody.load_config(config_path)
+    token = transit_custody.read_token(stdin)
+    return transit_custody.build_custody(config, token, owner_uid=owner_uid)
 
 
 def _b64url(raw: bytes) -> str:

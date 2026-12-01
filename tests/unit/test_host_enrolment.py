@@ -25,15 +25,27 @@ RAW = KEY.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 NONCE = lane3._b64url(b"\x07" * 32)
 
 
-class _Registry:
+class _Enrol:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 
-    def enrol(self, db: Any, **kw: Any) -> lane3.RegistryEnrolment:
+    def __call__(self, db: Any, **kw: Any) -> tuple[str, str, bool]:
         self.calls.append(kw)
-        return lane3.RegistryEnrolment(
-            str(uuid4()), lane3.fingerprint_of(RAW), kw["enrolled_at"]
-        )
+        return str(uuid4()), lane3.fingerprint_of(RAW), False
+
+
+@pytest.fixture
+def registry(monkeypatch: pytest.MonkeyPatch) -> _Enrol:
+    fake = _Enrol()
+    monkeypatch.setattr(he, "_enrol_root", fake)
+    return fake
+
+
+def test_the_pop_message_equals_the_gate2_one() -> None:
+    assert he.pop_message("seabone-1", b"\x07" * 32) == lane3.incarnation_pop_message(
+        "seabone-1", b"\x07" * 32
+    )
+    assert he.INCARNATION_POP_PREFIX == lane3.INCARNATION_POP_PREFIX
 
 
 def _request(**over: Any) -> dict[str, Any]:
@@ -61,22 +73,15 @@ def _request(**over: Any) -> dict[str, Any]:
     return values
 
 
-@pytest.fixture(autouse=True)
-def _no_current_root(monkeypatch: pytest.MonkeyPatch) -> None:
-    module = ModuleType("dotmac_deployment_control.attestation_trust_registry")
-    module.resolve_current_root = lambda db, **kw: SimpleNamespace(root=None)  # type: ignore[attr-defined]
-    monkeypatch.setitem(
-        sys.modules, "dotmac_deployment_control.attestation_trust_registry", module
-    )
-
-
-def test_a_valid_request_enrols_the_installed_root_and_prints_names_only() -> None:
-    registry = _Registry()
-    out = he.enrol_host_attester(object(), _request(), registry=registry, now=NOW)
+def test_a_valid_request_enrols_the_installed_root_and_prints_names_only(
+    registry: _Enrol,
+) -> None:
+    out = he.enrol_host_attester(object(), _request(), now=NOW)
     (call,) = registry.calls
-    assert call["custody_domain"] == "host_attester"
-    assert call["evidence_purpose"] == "dotmac.foundation.installed-host.v2"
-    assert call["subject"] == "seabone-1"
+    assert call["host_id"] == "seabone-1"
+    assert call["pointer"].startswith("bao://")
+    assert he.ATTESTER_DOMAIN == "host_attester"
+    assert he.INSTALLED_PURPOSE == "dotmac.foundation.installed-host.v2"
     assert set(out) == {"host_id", "enrolment_uuid", "fingerprint", "rotated"}
     assert out["rotated"] == "false"
 
@@ -94,32 +99,48 @@ def test_a_valid_request_enrols_the_installed_root_and_prints_names_only() -> No
         ({"host_id": "Not A Host"}, "host-id-invalid"),
     ],
 )
-def test_refusals_register_nothing(over: dict[str, Any], code: str) -> None:
-    registry = _Registry()
+def test_refusals_register_nothing(
+    over: dict[str, Any], code: str, registry: _Enrol
+) -> None:
     with pytest.raises(he.HostEnrolmentRefused) as caught:
-        he.enrol_host_attester(object(), _request(**over), registry=registry, now=NOW)
+        he.enrol_host_attester(object(), _request(**over), now=NOW)
     assert caught.value.code == code
     assert registry.calls == []
 
 
-def test_an_exportable_transit_key_is_refused() -> None:
+def test_an_exportable_transit_key_is_refused(registry: _Enrol) -> None:
     request = _request()
     request["transit_key"]["data"]["exportable"] = True
     with pytest.raises(he.HostEnrolmentRefused) as caught:
-        he.enrol_host_attester(object(), request, registry=_Registry(), now=NOW)
+        he.enrol_host_attester(object(), request, now=NOW)
     assert caught.value.code == "transit-key-flag"
 
 
 def test_the_same_key_twice_is_a_duplicate(monkeypatch: pytest.MonkeyPatch) -> None:
-    module = sys.modules["dotmac_deployment_control.attestation_trust_registry"]
+    module = ModuleType("dotmac_deployment_control.attestation_trust_registry")
+    module.AttestationRefusedError = type("R", (Exception,), {})  # type: ignore[attr-defined]
+    module.AttestationRootDescriptorTerms = lambda **kw: kw  # type: ignore[attr-defined]
+    module.AttestationRootRefusal = SimpleNamespace(ABSENT="absent")  # type: ignore[attr-defined]
     module.resolve_current_root = lambda db, **kw: SimpleNamespace(  # type: ignore[attr-defined]
-        root=SimpleNamespace(public_key_fingerprint=lane3.fingerprint_of(RAW))
+        root=SimpleNamespace(public_key_fingerprint=lane3.fingerprint_of(RAW)),
+        refusal=None,
     )
-    registry = _Registry()
+    module.enrol_root = module.rotate_root = lambda *a, **k: pytest.fail("no write")  # type: ignore[attr-defined]
+    monkeypatch.setitem(
+        sys.modules, "dotmac_deployment_control.attestation_trust_registry", module
+    )
     with pytest.raises(he.HostEnrolmentRefused) as caught:
-        he.enrol_host_attester(object(), _request(), registry=registry, now=NOW)
+        he._enrol_root(
+            object(),
+            host_id="seabone-1",
+            public_key_b64url=lane3._b64url(RAW),
+            pointer="bao://m/keys/k",
+            issuer="i",
+            attestation_key_id="k",
+            not_after=NOW,
+            enrolled_at=NOW,
+        )
     assert caught.value.code == "duplicate-root"
-    assert registry.calls == []
 
 
 def test_a_published_a19_test_key_is_never_enrolled() -> None:
@@ -181,6 +202,11 @@ def test_a_policy_needs_a_valid_current_host_root(
         "resolve_current_target_host",
         lambda db, target_id: SimpleNamespace(host_id="seabone-1"),
     )
+    module = ModuleType("dotmac_deployment_control.attestation_trust_registry")
+    module.resolve_current_root = lambda db, **kw: SimpleNamespace(root=None)  # type: ignore[attr-defined]
+    monkeypatch.setitem(
+        sys.modules, "dotmac_deployment_control.attestation_trust_registry", module
+    )
     monkeypatch.setattr(
         control,
         "set_target_admission_policy",
@@ -201,9 +227,12 @@ def test_a_policy_needs_a_valid_current_host_root(
 def test_a_policy_is_set_over_a_valid_root(monkeypatch: pytest.MonkeyPatch) -> None:
     import dotmac_deployment_control as control
 
-    module = sys.modules["dotmac_deployment_control.attestation_trust_registry"]
+    module = ModuleType("dotmac_deployment_control.attestation_trust_registry")
     module.resolve_current_root = lambda db, **kw: SimpleNamespace(  # type: ignore[attr-defined]
         root=SimpleNamespace(standing="valid", public_key_fingerprint="x")
+    )
+    monkeypatch.setitem(
+        sys.modules, "dotmac_deployment_control.attestation_trust_registry", module
     )
     monkeypatch.setattr(
         control,

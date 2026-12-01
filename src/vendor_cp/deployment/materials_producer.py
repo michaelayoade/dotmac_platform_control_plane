@@ -67,7 +67,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CONTEXT_FILE",
-    "open_custody",
     "CONTEXT_KEYS",
     "DISPATCH_FILE",
     "Custody",
@@ -117,21 +116,6 @@ _signed = dispatch_issuer._signed
 _AuthorizationSigner = CustodyAuthorizationSigner
 _DispatchSigner = CustodyDispatchSigner
 _require_custody = require_custody
-
-
-def open_custody(config_path: str, stdin: Any = None, *, owner_uid: int = 0) -> Custody:
-    """Transit custody for ONE operator command (token piped on stdin).
-
-    The one place besides `main` that imports `transit_custody`: that module is
-    kept to operator commands (ADR-0009, architecture-tested), and the CLI's
-    `deployment authorize` / `deployment dispatch` reach it through here rather
-    than widening that rule. Contacts nothing: the first sign call does.
-    """
-    from vendor_cp.deployment import transit_custody
-
-    config = transit_custody.load_config(config_path)
-    token = transit_custody.read_token(stdin)
-    return transit_custody.build_custody(config, token, owner_uid=owner_uid)
 
 
 @dataclass(frozen=True, slots=True)

@@ -1223,7 +1223,7 @@ def _open_custody(args: argparse.Namespace) -> object:
     """Transit custody for this one act, or the refusal that names it."""
     import sys
 
-    from vendor_cp.deployment.materials_producer import open_custody
+    from vendor_cp.deployment.dispatch_issuer import open_custody
     from vendor_cp.deployment.target_refusals import FoundationBindingsUnavailable
 
     if args.custody != "transit" or not args.custody_config:
