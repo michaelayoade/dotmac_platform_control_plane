@@ -30,29 +30,36 @@ attestation envelopes) is produced by the target and Foundation, not by CP.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
 import re
 import stat
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
-from threading import Lock
 from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 
+from vendor_cp.deployment import dispatch_issuer
+from vendor_cp.deployment.dispatch_issuer import (
+    MAX_AUTHORIZATION_WINDOW,
+    Custody,
+    CustodyAuthorizationSigner,
+    CustodyDispatchSigner,
+    check_expiry,
+    install_custody,
+    require_custody,
+)
 from vendor_cp.deployment.target_refusals import (
     FoundationBindingsUnavailable,
     TargetRefusal,
 )
 from vendor_cp.deployment.verification_identities import (
     AuthorizationEd25519Verifier,
-    PinnedVerificationIdentity,
 )
 
 if TYPE_CHECKING:
@@ -60,6 +67,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CONTEXT_FILE",
+    "open_transit_custody",
     "CONTEXT_KEYS",
     "DISPATCH_FILE",
     "Custody",
@@ -100,128 +108,32 @@ CONTEXT_KEYS: Final = (
 )
 
 
-def _refuse(message: str, code: TargetRefusal) -> FoundationBindingsUnavailable:
-    return FoundationBindingsUnavailable(message, code=code)
+_refuse = dispatch_issuer.refuse
+_b64url = dispatch_issuer._b64url
+_signed = dispatch_issuer._signed
+# The issuance half lives in `dispatch_issuer` (Q-W8). These names stay
+# importable here so the recovery half, `transit_custody` and the operator
+# command keep one spelling; the custody STATE (`_CUSTODY`) lives there only.
+_AuthorizationSigner = CustodyAuthorizationSigner
+_DispatchSigner = CustodyDispatchSigner
+_require_custody = require_custody
 
 
-@dataclass(frozen=True, slots=True)
-class Custody:
-    """Signing custody: PUBLIC identities plus the callables that sign.
+def open_transit_custody(
+    config_path: str, stdin: Any = None, *, owner_uid: int = 0
+) -> Custody:
+    """Transit custody for ONE operator command (token piped on stdin).
 
-    The callables are supplied by the custody ceremony's adapter and hold the key
-    where it lives; this module never sees one. Each returns raw Ed25519
-    signature bytes over exactly the bytes it is given.
+    The one place besides `main` that imports `transit_custody`: that module is
+    kept to operator commands (ADR-0009, architecture-tested), and the CLI's
+    `deployment authorize` / `deployment dispatch` reach it through here rather
+    than widening that rule. Contacts nothing: the first sign call does.
     """
+    from vendor_cp.deployment import transit_custody
 
-    authorization_identity: PinnedVerificationIdentity
-    dispatch_identity: PinnedVerificationIdentity
-    authorization_sign: Callable[[bytes], bytes]
-    dispatch_sign: Callable[[bytes], bytes]
-
-
-_LOCK = Lock()
-_CUSTODY: Custody | None = None
-
-
-def install_custody(custody: Custody) -> None:
-    """Install the custody adapter exactly once, at process startup."""
-    global _CUSTODY
-    with _LOCK:
-        if _CUSTODY is not None:
-            raise _refuse(
-                "signing custody is already installed",
-                TargetRefusal.CUSTODY_NOT_CONFIGURED,
-            )
-        _CUSTODY = custody
-
-
-def _require_custody() -> Custody:
-    if _CUSTODY is None:
-        raise _refuse(
-            "signing custody is not configured; no pair can be issued",
-            TargetRefusal.CUSTODY_NOT_CONFIGURED,
-        )
-    return _CUSTODY
-
-
-def _b64url(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-
-
-def _signed(
-    identity: PinnedVerificationIdentity, sign: Callable[[bytes], bytes], message: bytes
-) -> str:
-    """Custody signature, proven against the PUBLIC identity before use."""
-    try:
-        raw = sign(message)
-    except Exception:
-        raise _refuse(
-            "signing custody refused to sign", TargetRefusal.CUSTODY_NOT_CONFIGURED
-        ) from None
-    if not isinstance(raw, bytes) or not raw:
-        raise _refuse(
-            "signing custody returned no signature",
-            TargetRefusal.CUSTODY_NOT_CONFIGURED,
-        )
-    signature = _b64url(raw)
-    if not identity.verify_signature(message, signature):
-        raise _refuse(
-            "signing custody produced a signature that does not verify against "
-            "the pinned identity",
-            TargetRefusal.CUSTODY_NOT_CONFIGURED,
-        )
-    return signature
-
-
-class _AuthorizationSigner:
-    """Control's `AuthorizationSigner` port over custody."""
-
-    def __init__(self, custody: Custody) -> None:
-        self._custody = custody
-
-    @property
-    def identity(self) -> Any:
-        control = import_module("dotmac_deployment_control")
-        pinned = self._custody.authorization_identity
-        return control.AuthorizationSignerIdentity(
-            pinned.key_id, pinned.algorithm, pinned.public_key_fingerprint
-        )
-
-    def sign(self, canonical_bytes: bytes) -> Any:
-        control = import_module("dotmac_deployment_control")
-        pinned = self._custody.authorization_identity
-        return control.AuthorizationSignature(
-            pinned.key_id,
-            pinned.algorithm,
-            pinned.public_key_fingerprint,
-            _signed(pinned, self._custody.authorization_sign, canonical_bytes),
-        )
-
-
-class _DispatchSigner:
-    """Control's `DispatchSigner` port over custody."""
-
-    def __init__(self, custody: Custody) -> None:
-        self._custody = custody
-
-    @property
-    def dispatch_identity(self) -> Any:
-        control = import_module("dotmac_deployment_control")
-        pinned = self._custody.dispatch_identity
-        return control.DispatchSignerIdentity(
-            pinned.key_id, pinned.algorithm, pinned.public_key_fingerprint
-        )
-
-    def sign_dispatch(self, canonical_bytes: bytes) -> Any:
-        control = import_module("dotmac_deployment_control")
-        pinned = self._custody.dispatch_identity
-        return control.DispatchSignature(
-            pinned.key_id,
-            pinned.algorithm,
-            pinned.purpose,
-            pinned.public_key_fingerprint,
-            _signed(pinned, self._custody.dispatch_sign, canonical_bytes),
-        )
+    config = transit_custody.load_config(config_path)
+    token = transit_custody.read_token(stdin)
+    return transit_custody.build_custody(config, token, owner_uid=owner_uid)
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,22 +186,7 @@ def _text(value: object, *, what: str) -> str:
     return value
 
 
-#: The role window; an authorization may not outlive it (hard cap, 4 hours).
-MAX_AUTHORIZATION_WINDOW: Final = timedelta(hours=4)
-
-
-def _check_expiry(expires_at: datetime, *, now: datetime | None = None) -> None:
-    if expires_at.tzinfo is None:
-        raise _refuse(
-            "the authorization expiry must be timezone-aware",
-            TargetRefusal.MATERIALS_REFUSED,
-        )
-    reference = now or datetime.now(UTC)
-    if not reference < expires_at <= reference + MAX_AUTHORIZATION_WINDOW:
-        raise _refuse(
-            "the authorization expiry must fall within the 4 hour role window",
-            TargetRefusal.MATERIALS_REFUSED,
-        )
+_check_expiry = check_expiry
 
 
 def _check_host_enrolment(request: IssueDispatchRequest) -> None:
@@ -324,24 +221,20 @@ def issue_dispatch_materials(
     ):
         _text(name, what="request field")
     _check_host_enrolment(request)
-    approval = import_module("vendor_cp.deployment.foundation_execution_approval")
-    rollout = approval.request_foundation_rollout(
+    rollout = dispatch_issuer.issue_authorization(
         db,
         command_id=request.rollout_command_id,
         plan_id=request.plan_id,
         rollout_ref=request.rollout_ref,
         authorization_expires_at=request.authorization_expires_at,
-        signer=_AuthorizationSigner(held_custody),
+        custody=held_custody,
     )
-    db.commit()
-    intent = approval.dispatch_foundation_attempt(
+    intent = dispatch_issuer.issue_dispatch(
         db,
         command_id=request.dispatch_command_id,
         rollout_id=rollout.id,
-        verifier=AuthorizationEd25519Verifier(held_custody.authorization_identity),
-        dispatch_signer=_DispatchSigner(held_custody),
+        custody=held_custody,
     )
-    db.commit()
 
     return _assemble_materials(request, intent)
 

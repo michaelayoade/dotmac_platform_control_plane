@@ -44,7 +44,9 @@ __all__ = [
     "AuthorizationEd25519Verifier",
     "DispatchEd25519Verifier",
     "HostAdmissionPresentationEd25519Verifier",
+    "DENIED_TEST_PUBLIC_KEYS_B64U",
     "PinnedVerificationIdentity",
+    "is_denied_test_key",
     "ReleaseEvidenceEd25519Verifier",
     "decode_b64url",
 ]
@@ -87,6 +89,39 @@ def decode_b64url(value: object, *, length: int) -> bytes | None:
     return raw
 
 
+#: Public keys whose private seeds sit in the PUBLIC Control a19 vector builder
+#: (`target_api_v3.json`, `denied_identity_keys`). They authenticate nobody and
+#: are never a pinned identity, in any spelling (unpadded or padded base64url,
+#: standard base64). The gated vector replay asserts this set equals the file's.
+DENIED_TEST_PUBLIC_KEYS_B64U: Final = frozenset(
+    {
+        "zRSzf5VulTGU_3-3Oz2B3MVh1hp1OAlLfD4aZD7l86o",
+        "T9CZzNR9eJPf6ewkQU7LDZtUICMqrTDZHEZb4zy-ZcQ",
+    }
+)
+
+
+def _any_spelling_bytes(value: str) -> bytes | None:
+    """Raw bytes of a base64 / base64url value in ANY spelling, else None."""
+    text = value.strip().replace("-", "+").replace("_", "/").rstrip("=")
+    try:
+        return base64.b64decode(text + "=" * (-len(text) % 4))
+    except (binascii.Error, ValueError):
+        return None
+
+
+_DENIED_RAW: Final = frozenset(
+    raw
+    for key in DENIED_TEST_PUBLIC_KEYS_B64U
+    if (raw := _any_spelling_bytes(key)) is not None
+)
+
+
+def is_denied_test_key(key: bytes | str) -> bool:
+    raw = _any_spelling_bytes(key) if isinstance(key, str) else key
+    return raw in _DENIED_RAW
+
+
 @dataclass(frozen=True, slots=True)
 class PinnedVerificationIdentity:
     """One installed public identity: who may be believed for one purpose."""
@@ -97,6 +132,15 @@ class PinnedVerificationIdentity:
     public_key: bytes
     public_key_b64url: str
     public_key_fingerprint: str
+
+    def __post_init__(self) -> None:
+        if is_denied_test_key(self.public_key) or is_denied_test_key(
+            self.public_key_b64url
+        ):
+            raise _refuse(
+                "a published test key cannot be a pinned verification identity",
+                TargetRefusal.VERIFICATION_IDENTITY_REFUSED,
+            )
 
     @classmethod
     def read(
