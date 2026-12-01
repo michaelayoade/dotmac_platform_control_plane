@@ -1,4 +1,4 @@
-"""Replay of Control a19's `target_api_v3.json` (Control #78 head 0cf7f1a7).
+"""Replay of Control a19's `target_api_v3.json` (Control #78 head b821bfb1).
 
 The file is vendored byte-identically and pinned by sha256. Parts that need only
 CP's own code run always; the part that replays the envelopes through Control's
@@ -20,8 +20,8 @@ import pytest
 from vendor_cp.deployment import verification_identities as vi
 from vendor_cp.deployment.target_refusals import FoundationBindingsUnavailable
 
-VECTOR = Path(__file__).resolve().parents[1] / "fixtures/control_a19/target_api_v3.json"
-VECTOR_SHA256 = "b5ea82dd7b8064ce965c5f4cd2eb9d76a181bd3e214acf5dccc6df04e29dc768"
+VECTOR = Path(__file__).resolve().parents[1] / "fixtures/target_api/target_api_v3.json"
+VECTOR_SHA256 = "7a69eb07227f1e8165997662f1375a50303c7e658d6a87fb36f315c65d80c3f7"
 
 
 def _document() -> dict[str, Any]:
