@@ -39,8 +39,8 @@ barrier. Until a composition supplies them the default backend refuses closed
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Protocol
 
@@ -58,6 +58,8 @@ __all__ = [
     "ConsumptionBackend",
     "ConsumptionRefused",
     "ConsumptionService",
+    "MATERIALS_V1",
+    "MaterialsContract",
     "MaterialsHandler",
     "MaterialsSource",
     "ObservationHandler",
@@ -100,6 +102,9 @@ class Resolution:
     #: backend VERIFIED for this dispatch (run_job only). Never the agent's and
     #: never the snapshot's: it is what the snapshot is cross-checked against.
     authorization_descriptor_digest: str | None = None
+    #: A backend's own opaque state for the later steps of the SAME request (the
+    #: resolved Control context). Never serialized, never shown to the target.
+    handle: object | None = field(default=None, repr=False, compare=False)
 
 
 class ConsumptionBackend(Protocol):
@@ -132,10 +137,17 @@ class ConsumptionBackend(Protocol):
 
 
 class UnwiredBackend:
-    """Refuses closed: an API with no composed backend consumes nothing."""
+    """Refuses closed: an API with no composed backend consumes nothing.
+
+    `code` names WHY (`consumption_not_composed` by default; the production
+    composition says `consumption_not_configured`, or names the missing input).
+    """
+
+    def __init__(self, code: str = "consumption_not_composed") -> None:
+        self._code = code
 
     def _refuse(self) -> ConsumptionRefused:
-        return ConsumptionRefused("consumption_not_composed", 503)
+        return ConsumptionRefused(self._code, 503)
 
     def resolve(
         self, db: Session, *, request: Mapping[str, object], store_now: datetime
@@ -419,18 +431,46 @@ class MaterialsSource(Protocol):
         """
 
 
+@dataclass(frozen=True, slots=True)
+class MaterialsContract:
+    """Which materials document the API serves: its schema and its own check.
+
+    `/1` is Control a18's. `/2` (Control a19) adds the authorization envelope and
+    its join to the signed dispatch statement; the production composition serves
+    `/2` only, because an agent that calls `/2` has no `/1` fallback.
+    """
+
+    schema: str
+    check: Callable[[Mapping[str, Any]], None]
+
+
+MATERIALS_V1: Final = MaterialsContract(c.MATERIALS_SCHEMA, c.check_materials_shape)
+
+
 class MaterialsHandler:
-    def __init__(self, source: MaterialsSource | None) -> None:
+    def __init__(
+        self,
+        source: MaterialsSource | None,
+        *,
+        contract: MaterialsContract = MATERIALS_V1,
+        not_configured: str = "materials_not_composed",
+    ) -> None:
         self._source = source
+        self._contract = contract
+        self._not_configured = not_configured
 
     def get(self, call: AuthenticatedCall, db: Session) -> HandlerResult:
         if self._source is None:
-            return HandlerResult(503, {"error": "materials_not_composed"})
-        pending = self._source.pending(
-            db, target_ref=call.principal.target_ref, store_now=call.store_now
-        )
+            return HandlerResult(503, {"error": self._not_configured})
+        try:
+            pending = self._source.pending(
+                db, target_ref=call.principal.target_ref, store_now=call.store_now
+            )
+        except c.TargetApiError:
+            # A producer fault is OURS: a retryable 500, never a partial document.
+            return HandlerResult(500, {"error": "materials_invalid"})
         document: dict[str, object] = {
-            "schema": c.MATERIALS_SCHEMA,
+            "schema": self._contract.schema,
             "pending": pending is not None,
             "store_now": call.store_now_stamp,
             "target_ref": call.principal.target_ref,
@@ -440,7 +480,7 @@ class MaterialsHandler:
         try:
             # What the agent will check is checked before it is sent: a
             # producer fault is OURS, and is a 500 the agent retries.
-            c.check_materials_shape(document)
+            self._contract.check(document)
         except c.TargetApiError:
             return HandlerResult(500, {"error": "materials_invalid"})
         return HandlerResult(200, document)
@@ -453,12 +493,18 @@ class ObservationSink(Protocol):
 
 
 class ObservationHandler:
-    def __init__(self, sink: ObservationSink | None) -> None:
+    def __init__(
+        self,
+        sink: ObservationSink | None,
+        *,
+        not_configured: str = "observations_not_composed",
+    ) -> None:
         self._sink = sink
+        self._not_configured = not_configured
 
     def post(self, call: AuthenticatedCall, db: Session) -> HandlerResult:
         if self._sink is None:
-            return HandlerResult(503, {"error": "observations_not_composed"})
+            return HandlerResult(503, {"error": self._not_configured})
         return self._sink.record(db, call=call, body=call.body)
 
 
@@ -471,10 +517,12 @@ class TargetApiHandlers:
         consumption: ConsumptionService,
         materials: MaterialsHandler,
         observations: ObservationHandler,
+        lease_not_configured: str = "lease_not_composed",
     ) -> None:
         self._consumption = consumption
         self._materials = materials
         self._observations = observations
+        self._lease_not_configured = lease_not_configured
 
     def handle(
         self, call: AuthenticatedCall, db: Session, payload: object
@@ -491,5 +539,5 @@ class TargetApiHandlers:
         if route == "committed/<dispatch_id>":
             return self._consumption.committed(call, db)
         if route.startswith("lease/"):
-            return HandlerResult(501, {"error": "lease_not_composed"})
+            return HandlerResult(503, {"error": self._lease_not_configured})
         return HandlerResult(404, {"error": "unknown_route"})

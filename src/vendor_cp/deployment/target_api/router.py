@@ -39,7 +39,13 @@ from vendor_cp.deployment.target_api.auth import (
 from vendor_cp.deployment.target_api.handlers import HandlerResult, TargetHandlers
 from vendor_cp.deployment.target_api.response_signing import ResponseSigner
 
-__all__ = ["MAX_BODY_BYTES", "TargetApiRuntime", "build_router", "signed_response"]
+__all__ = [
+    "MAX_BODY_BYTES",
+    "TargetApiNotConfigured",
+    "TargetApiRuntime",
+    "build_router",
+    "signed_response",
+]
 
 #: DESIGN-rev3 section 2.6: body cap 256 KiB.
 MAX_BODY_BYTES: Final = 262_144
@@ -57,6 +63,20 @@ class TargetApiRuntime:
     #: One transaction: commit on success, rollback on error, close always
     #: (`dotmac_kernel.db.platform_session` in production).
     sessions: Callable[[], AbstractContextManager[Session]]
+
+
+@dataclass(frozen=True, slots=True)
+class TargetApiNotConfigured:
+    """What the provider answers while the API cannot honestly serve.
+
+    The router answers EVERY request with an UNSIGNED 503 carrying `code`
+    (`response_key_not_configured`, `target_api_not_installed`, ...), before it
+    reads a body, authenticates or spends a nonce. An unsigned 5xx is the
+    contract's retryable transport fault, so a client treats it as "CP not ready"
+    and never as an answer. Nothing here can mutate state.
+    """
+
+    code: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,12 +236,21 @@ def _response(
     )
 
 
-def build_router(provider: Callable[[], TargetApiRuntime]) -> APIRouter:
+def build_router(
+    provider: Callable[[], TargetApiRuntime | TargetApiNotConfigured],
+) -> APIRouter:
     router = APIRouter(prefix=c.BASE_PATH, include_in_schema=False)
 
     @router.api_route("/{rest:path}", methods=_METHODS)
     async def target_api(request: Request) -> Response:
         runtime = provider()
+        if isinstance(runtime, TargetApiNotConfigured):
+            return Response(
+                content=json.dumps({"error": runtime.code}, sort_keys=True).encode(),
+                status_code=503,
+                media_type="application/json",
+                headers={"Cache-Control": "no-store"},
+            )
         method = request.method.upper()
         raw_path = _raw_path(request)
         pairs = [(str(k), str(v)) for k, v in request.headers.items()]

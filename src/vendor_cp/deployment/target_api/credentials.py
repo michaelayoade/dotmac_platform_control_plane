@@ -17,12 +17,14 @@ from typing import Any
 
 from dotmac_deployment_control import (
     EXECUTION_OBSERVATION_PURPOSE,
+    AgentObservationEnvelopeV2,
+    ExecutionObservationEnvelopeV1,
+    ExecutionObservationRefusedError,
     RecordObservationCommand,
     TargetCredential,
     credential_is_eligible,
     record_observation,
 )
-from dotmac_deployment_control import target_api as c
 from dotmac_kernel import write_platform_audit_event
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -72,24 +74,21 @@ def observation_claims(body: bytes) -> tuple[str, str] | None:
     """`(key_id, target_ref)` an observation envelope CLAIMS, or None if unreadable.
 
     Both observation wires (v1 `ExecutionObservationEnvelopeV1` and v2
-    `AgentObservationEnvelopeV2`, `contract/target_api_v2.json`) are
-    `{"statement": {..., "key_id", "target_ref"}, "signature"}`. CP pins Control a17,
-    which has no v2 parser, so the claims are read with the contract's own strict
-    JSON rules (duplicate keys refused, as Control refuses them). Control remains
-    the only verifier: this reads WHO the envelope says it is from, never whether
-    it is true. When a18 is pinned, `AgentObservationEnvelopeV2.parse_bytes`
-    replaces this reader.
+    `AgentObservationEnvelopeV2`) are `{"statement": {..., "key_id", "target_ref"},
+    "signature"}`. CP pins Control a18, so the claims are read with Control's own
+    public parsers (the reader 5b wrote for a17 is gone, 5b ruling 5): v2 first,
+    then v1. Control remains the only verifier: this reads WHO the envelope says
+    it is from, never whether it is true. A body neither parser accepts has no
+    claims and is still forwarded, so Control records the malformed arrival.
     """
-    try:
-        document = c.parse_json_body(body)
-    except c.TargetApiError:
-        return None
-    statement = document.get("statement") if isinstance(document, dict) else None
-    if not isinstance(statement, dict):
-        return None
-    key_id, target_ref = statement.get("key_id"), statement.get("target_ref")
-    if isinstance(key_id, str) and isinstance(target_ref, str):
-        return key_id, target_ref
+    for envelope in (AgentObservationEnvelopeV2, ExecutionObservationEnvelopeV1):
+        try:
+            statement = envelope.parse_bytes(body).statement
+        except ExecutionObservationRefusedError:
+            continue
+        key_id, target_ref = statement.key_id, statement.target_ref
+        if isinstance(key_id, str) and isinstance(target_ref, str):
+            return key_id, target_ref
     return None
 
 
