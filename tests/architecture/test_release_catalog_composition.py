@@ -29,7 +29,7 @@ def test_shared_dependencies_are_exact_published_pins() -> None:
     # how the entitlement-allocation pin could have drifted to a range or to a
     # path dependency without a single test noticing.
     assert dependencies["dotmac-release-catalog"] == {
-        "version": "0.1.0a4",
+        "version": "0.1.0a6",
         "source": "forgejo",
     }
     assert dependencies["dotmac-entitlement-allocation"] == {
@@ -41,7 +41,7 @@ def test_shared_dependencies_are_exact_published_pins() -> None:
         "source": "forgejo",
     }
     assert dependencies["dotmac-deployment-control"] == {
-        "version": "0.1.0a17",
+        "version": "0.1.0a18",
         "source": "forgejo",
     }
     assert dependencies["dotmac-commercial-agreements"] == {
@@ -62,6 +62,7 @@ def test_vendor_ingestion_adapter_owns_its_audit_vocabulary() -> None:
     manifests = {manifest.name: manifest for manifest in build_spec().modules}
     assert manifests["release_evidence"].audit_actions == (
         "vendor.release_evidence.catalogued",
+        "vendor.release_evidence.deploy_unit_attested",
     )
 
 
