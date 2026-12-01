@@ -12,6 +12,15 @@
         "src/vendor_cp/composition.py"
       ],
       "reason": "declaration-only split (#268): FeatureManifest declaration moved to deploy_agent/declaration.py and feature.py binds the router to it; composition.py imports the declaration. No route, runtime, model or migration changed; the manifest content is otherwise unchanged. The declaration carries one added vocabulary entry (the target-API observation audit action), which AB12-S moves out of the frozen package."
+    },
+    {
+      "approved_by": "Michael (Q-R0-1: the target-API audit action moves out of deploy_agent in AB12-S)",
+      "date": "2026-12-01",
+      "files_changed": [
+        "src/vendor_cp/deploy_agent/declaration.py (action removed)"
+      ],
+      "id": "Q-R0-1/AB12-S",
+      "reason": "the one vocabulary entry the split carried for the target API (vendor.deploy_target_api.observation_principal_mismatch) now lives in its own surface, vendor_cp.deploy_target_api. declaration.py is back to the deploy_agent's own action only (vendor.deploy_agent.recorded), the same content as the pre-split feature.py declaration. No route, runtime, model or migration changed."
     }
   ],
   "files": {
@@ -19,7 +28,7 @@
     "src/vendor_cp/deploy_agent/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "src/vendor_cp/deploy_agent/candidates.py": "454ab342be2b8421750e6670674686ac3db6a8e88b7704ade3171042d4b97d4e",
     "src/vendor_cp/deploy_agent/contracts.py": "46265d48169c7d01e3f99c2315b3ea073c5c9f0868b74745b06c6deb6d91dedf",
-    "src/vendor_cp/deploy_agent/declaration.py": "4875700a51ed4ec4ab53c3dacadeea326b73b9c6dc987f6f626bc72162c69374",
+    "src/vendor_cp/deploy_agent/declaration.py": "4461a10c35380b00cf8e0b80efa17d0ee93feafc8586ac65f0bfe87c557f665b",
     "src/vendor_cp/deploy_agent/feature.py": "91a2783d7e5c359653a9c0835a8dcdfd9d92e8da12c035cd69311d689d0c9a3e",
     "src/vendor_cp/deploy_agent/gate_admission.py": "0ec0cf15f034e7e2652f060315a0e88ded3e93d40373e0274994e32c40335333",
     "src/vendor_cp/deploy_agent/gate_evidence.py": "c31e854d0fb69c161808910c5cd7561c6211ee0bcd5c0f88ccaa5226b72c9d3a",
