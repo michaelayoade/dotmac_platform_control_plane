@@ -1,10 +1,26 @@
 {
+  "amendments": [
+    {
+      "approved_by": "Michael (Q-R0-1)",
+      "date": "2026-12-01",
+      "files_changed": [
+        "src/vendor_cp/deploy_agent/declaration.py (added)",
+        "src/vendor_cp/deploy_agent/feature.py (changed)"
+      ],
+      "id": "Q-R0-1",
+      "importers_added": [
+        "src/vendor_cp/composition.py"
+      ],
+      "reason": "declaration-only split (#268): FeatureManifest declaration moved to deploy_agent/declaration.py and feature.py binds the router to it; composition.py imports the declaration. No route, runtime, model or migration changed; the manifest content is otherwise unchanged. The declaration carries one added vocabulary entry (the target-API observation audit action), which AB12-S moves out of the frozen package."
+    }
+  ],
   "files": {
     "alembic/versions/v022_deploy_agent.py": "393894127a4a1a73fc007805e96c2f8aa442d194c368f05fb90617f3ab576b18",
     "src/vendor_cp/deploy_agent/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "src/vendor_cp/deploy_agent/candidates.py": "454ab342be2b8421750e6670674686ac3db6a8e88b7704ade3171042d4b97d4e",
     "src/vendor_cp/deploy_agent/contracts.py": "46265d48169c7d01e3f99c2315b3ea073c5c9f0868b74745b06c6deb6d91dedf",
-    "src/vendor_cp/deploy_agent/feature.py": "5442b61bbba144a6dd579fd421ea8048313e6cf778886d9bdee12086f0b6912a",
+    "src/vendor_cp/deploy_agent/declaration.py": "4875700a51ed4ec4ab53c3dacadeea326b73b9c6dc987f6f626bc72162c69374",
+    "src/vendor_cp/deploy_agent/feature.py": "91a2783d7e5c359653a9c0835a8dcdfd9d92e8da12c035cd69311d689d0c9a3e",
     "src/vendor_cp/deploy_agent/gate_admission.py": "0ec0cf15f034e7e2652f060315a0e88ded3e93d40373e0274994e32c40335333",
     "src/vendor_cp/deploy_agent/gate_evidence.py": "c31e854d0fb69c161808910c5cd7561c6211ee0bcd5c0f88ccaa5226b72c9d3a",
     "src/vendor_cp/deploy_agent/keys.py": "2e31dc434b26bdfbc12db83ec9ba4f08d274aa2cce48e8175ab312f9609145fd",
@@ -19,6 +35,7 @@
     "src/vendor_cp/assembly.py",
     "src/vendor_cp/cli/commands.py",
     "src/vendor_cp/cli/owners.py",
+    "src/vendor_cp/composition.py",
     "src/vendor_cp/deployment/cp_catalogue.py",
     "src/vendor_cp/deployment/cp_transition.py",
     "src/vendor_cp/deployment/cp_transition_host.py",
