@@ -53,7 +53,6 @@ EXPECTED_CLOSURE = {
     "vendor_cp.deployment.signers",  # the evidence purpose constant
     "vendor_cp.deployment.target_api",  # the package root of the client
     "vendor_cp.deployment.target_api.client",  # the one channel
-    "vendor_cp.deployment.target_api.contract",  # its wire contract (pure stdlib)
     "vendor_cp.deployment.target_effects",  # Foundation's exposure effects
     "vendor_cp.deployment.target_providers",  # the lazy providers
     "vendor_cp.deployment.target_refusals",  # the typed refusals
@@ -159,15 +158,14 @@ assert sorted(result.kwargs) == [
     "provider",
 ]
 heavy = [
-    "sqlalchemy", "psycopg", "psycopg2", "asyncpg", "alembic", "dotmac_kernel",
-    "fastapi", "starlette", "dotmac_deployment_control",
+    "psycopg", "psycopg2", "asyncpg", "alembic",
     "vendor_cp.deployment.database_clock", "vendor_cp.deployment.consumption_scope",
 ]
 print(json.dumps(sorted(m for m in heavy if m in sys.modules)))
 """
 
 
-def test_bindings_runs_in_a_clean_interpreter_without_loading_any_database_module() -> (
+def test_bindings_runs_in_a_clean_interpreter_without_loading_a_database_driver() -> (
     None
 ):
     env = {

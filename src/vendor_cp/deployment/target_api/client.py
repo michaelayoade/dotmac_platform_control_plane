@@ -38,8 +38,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
-
-from vendor_cp.deployment.target_api import contract as c
+from dotmac_deployment_control import target_api as c
 
 __all__ = [
     "DATABASE_ENV_NAMES",

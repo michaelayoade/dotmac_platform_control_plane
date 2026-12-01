@@ -23,10 +23,10 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from dotmac_deployment_control import target_api as c
 
 from vendor_cp.deployment import foundation_bindings as fb
 from vendor_cp.deployment import target_providers as tp
-from vendor_cp.deployment.target_api import contract as c
 from vendor_cp.deployment.target_api.client import (
     AlreadyConsumedError,
     ConsumptionClientError,
@@ -311,6 +311,9 @@ class Rig:
             local_now=lambda: NOW,
             identities=kwargs.pop("identities", None)
             or type("I", (), {"dispatch": self.dispatch_identity})(),
+            # The signature, binding and plan checks are what these tests drive;
+            # the `/2` shape check is Control a19's and is replayed below.
+            materials_check=kwargs.pop("materials_check", c.check_materials_shape),
             **kwargs,
         )
 
@@ -1021,3 +1024,63 @@ def test_the_runtime_refuses_a_database_environment_at_construction(rig: Rig) ->
     with pytest.raises(FoundationBindingsUnavailable) as caught:
         rig.runtime()
     assert caught.value.code is TargetRefusal.DATABASE_ENV_PRESENT
+
+
+# ── materials/2: the check CP's server actually serves ─────────────────────
+
+V3_FILE = (
+    Path(__file__).resolve().parents[1]
+    / "fixtures"
+    / "target_api"
+    / "target_api_v3.json"
+)
+PINNED_V3_SHA256 = "b5ea82dd7b8064ce965c5f4cd2eb9d76a181bd3e214acf5dccc6df04e29dc768"
+
+
+def _a19() -> Any:
+    try:
+        from dotmac_deployment_control import target_api_v3
+    except ImportError:
+        return None
+    return target_api_v3
+
+
+def test_the_vendored_v3_vectors_are_the_pinned_bytes() -> None:
+    """ALWAYS RUNS: a replaced file cannot slip past a skipped replay."""
+    assert hashlib.sha256(V3_FILE.read_bytes()).hexdigest() == PINNED_V3_SHA256
+
+
+def test_without_a19_the_default_check_refuses_rather_than_falling_back_to_v1(
+    rig: Rig,
+) -> None:
+    if _a19() is not None:
+        pytest.skip("Control a19 is installed")
+    document = _materials(rig)
+    rig.client.materials_document = document
+    runtime = tp.TargetRuntime(
+        rig.env,
+        foundation=lambda: _foundation(),
+        owner_uid=UID,
+        client_factory=lambda _c, _e: rig.client,
+        identities=type("I", (), {"dispatch": rig.dispatch_identity})(),
+    )
+    with pytest.raises(FoundationBindingsUnavailable) as caught:
+        tp.verified_dispatch_materials(runtime)
+    assert caught.value.code is TargetRefusal.MATERIALS_REFUSED
+    assert "a19" in str(caught.value)
+
+
+def test_the_default_check_is_a19s_v2_check_and_replays_the_vectors() -> None:
+    v3 = _a19()
+    if v3 is None:
+        pytest.skip("Control a19 (target_api_v3) is not installed: pin not landed")
+    assert tp._materials_check_v2() is v3.check_materials_shape_v2
+    vectors = json.loads(V3_FILE.read_bytes())["materials"]
+    v3.check_materials_shape_v2(vectors["ok"])
+    v3.check_materials_shape_v2(vectors["idle"])
+    for row in vectors["refused"]:
+        if row["check"] == "v1":
+            continue
+        with pytest.raises(c.TargetApiError) as caught:
+            tp._materials_check_v2()(row["document"])
+        assert caught.value.code == row["code"], row["reason"]

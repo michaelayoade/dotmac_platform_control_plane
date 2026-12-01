@@ -57,9 +57,12 @@ import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from pathlib import Path
 from typing import Any, Final
 from uuid import UUID
+
+from dotmac_deployment_control import target_api as c
 
 from vendor_cp.deployment.clock_skew import (
     DEFAULT_SKEW_LIMIT,
@@ -71,7 +74,6 @@ from vendor_cp.deployment.deploy_unit_effects import (
     DeployEffectsInputs,
     build_deploy_unit_effects,
 )
-from vendor_cp.deployment.target_api import contract as c
 from vendor_cp.deployment.target_api.client import (
     AlreadyConsumedError,
     ConsumptionClientError,
@@ -595,6 +597,7 @@ class TargetRuntime:
         | None = None,
         local_now: Callable[[], datetime] = lambda: datetime.now(UTC),
         identities: Any = None,
+        materials_check: Callable[[Mapping[str, Any]], None] | None = None,
     ) -> None:
         refuse_database_environment_on_target(env)
         self.env = dict(env)
@@ -603,6 +606,7 @@ class TargetRuntime:
         self._client_factory = client_factory or _default_client
         self._local_now = local_now
         self.identities = identities
+        self._materials_check = materials_check
         self.owner = object()
         self._config: TargetApiConfig | None = None
         self._client: Any = None
@@ -995,11 +999,31 @@ def _canonical(value: object) -> bytes:
     ).encode("ascii")
 
 
+def _materials_check_v2() -> Callable[[Mapping[str, Any]], None]:
+    """Control a19's `dotmac.deploy_target_materials/2` check. CP serves `/2` only.
+
+    The v1 check is deliberately not a fallback: a target must never accept a
+    document shape the server no longer serves. Without a19 installed the
+    materials are refused, naming the missing check.
+    """
+    try:
+        target_api_v3 = import_module("dotmac_deployment_control.target_api_v3")
+    except ImportError:
+        raise _refuse(
+            "Control's materials/2 check (a19) is not installed in this "
+            "environment; dispatch materials cannot be verified",
+            TargetRefusal.MATERIALS_REFUSED,
+        ) from None
+    check: Callable[[Mapping[str, Any]], None]
+    check = target_api_v3.check_materials_shape_v2
+    return check
+
+
 def verified_dispatch_materials(runtime: TargetRuntime) -> Mapping[str, Any]:
     """`GET materials`, verified: the signed answer, the envelope and the plan.
 
     Believed only when: the CP response key signed the answer (the client); the
-    document has the contract's shape and every unsigned field agrees with the
+    document has the `materials/2` shape (Control a19's check) and every unsigned field agrees with the
     signed statement; the statement is signed by exactly the pinned dispatch
     identity; and the dispatch, target and plan digest equal the ones the agent
     handed this process. A mismatch refuses naming the input, never a value.
@@ -1012,8 +1036,9 @@ def verified_dispatch_materials(runtime: TargetRuntime) -> Mapping[str, Any]:
             f"the target API could not answer materials ({error.code})",
             TargetRefusal.TARGET_API_UNREACHABLE,
         ) from None
+    check = runtime._materials_check or _materials_check_v2()
     try:
-        c.check_materials_shape(document)
+        check(document)
     except c.TargetApiError:
         raise _refuse(
             "the dispatch materials do not match the contract", refused
