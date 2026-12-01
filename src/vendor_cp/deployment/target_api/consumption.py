@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Protocol
 
+from dotmac_deployment_control import DescriptorDigestV1
 from dotmac_kernel.idempotency import execute_once_platform
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -91,6 +92,14 @@ class Resolution:
     #: Identifies the resolved context; a re-resolve must reproduce it.
     resolution_id: str
     context: Mapping[str, object]
+    #: The plan's operation (`deploy`, `rollback`, `run_job`) and its frozen
+    #: snapshot, as Control holds them. Absent for a backend that does not say.
+    operation: str | None = None
+    plan_snapshot: Mapping[str, Any] | None = None
+    #: `descriptor_digest` from the Control `authorization_v3` statement the
+    #: backend VERIFIED for this dispatch (run_job only). Never the agent's and
+    #: never the snapshot's: it is what the snapshot is cross-checked against.
+    authorization_descriptor_digest: str | None = None
 
 
 class ConsumptionBackend(Protocol):
@@ -218,6 +227,72 @@ def _committed(db: Session, dispatch_id: str) -> Mapping[str, Any] | None:
     return dict(result) if isinstance(result, dict) else None
 
 
+def _descriptor_digest(resolution: Resolution) -> str:
+    """The verified authorization's descriptor digest, bound to the snapshot's.
+
+    Both sides must parse as Control's `DescriptorDigestV1` (strict canonical
+    `sha256:<64 lowercase hex>`) and be equal. An absent or malformed side, or a
+    difference, is `descriptor_digest_mismatch`. The snapshot value is never
+    served alone: a missing authorization digest refuses.
+    """
+    snapshot = resolution.plan_snapshot or {}
+    try:
+        authorized = DescriptorDigestV1.parse(
+            resolution.authorization_descriptor_digest
+        )
+        frozen = DescriptorDigestV1.parse(snapshot.get("descriptor_digest"))
+    except Exception:  # noqa: BLE001 - any parse refusal is one closed refusal
+        raise ConsumptionRefused("descriptor_digest_mismatch") from None
+    if authorized != frozen:
+        raise ConsumptionRefused("descriptor_digest_mismatch")
+    return authorized.canonical
+
+
+def _plan_fields(resolution: Resolution) -> dict[str, object]:
+    """What the target needs from the plan, under Control's own key names.
+
+    For `run_job`, VERBATIM from `plan_snapshot.deploy_binding`: `dispatched_job`,
+    `job_binding_names`, `secrets_namespace`, and `image` = the primary service's
+    `images` entry reduced to `planned_repository`, `planned_digest`, `source`
+    (the key set Foundation's operator-job entry point pins). `render_unit`,
+    `path_materials`, `job_uid` and `job_user` are NOT in the signed plan: the
+    uid is an enrolment fact (RULING-agent-contract R2), never a CP-supplied field.
+    A `run_job` plan must carry a job and any other operation must not
+    (`dispatched_job_mismatch`); a run_job plan without a primary image is refused.
+    A run_job resolve also carries `descriptor_digest`, from the verified
+    authorization and cross-checked against the snapshot (`_descriptor_digest`).
+    """
+    if resolution.operation is None or resolution.plan_snapshot is None:
+        return {}
+    binding = resolution.plan_snapshot.get("deploy_binding")
+    job = binding.get("dispatched_job") if isinstance(binding, Mapping) else None
+    fields: dict[str, object] = {"operation": resolution.operation}
+    if resolution.operation != "run_job":
+        if job is not None:
+            raise ConsumptionRefused("dispatched_job_mismatch")
+        return fields
+    if not isinstance(job, Mapping):
+        raise ConsumptionRefused("dispatched_job_mismatch")
+    try:
+        image = c.primary_image(resolution.plan_snapshot)
+    except c.TargetApiError:
+        raise ConsumptionRefused("plan_image_missing") from None
+    names = binding.get("job_binding_names") if isinstance(binding, Mapping) else None
+    namespace = (
+        binding.get("secrets_namespace") if isinstance(binding, Mapping) else None
+    )
+    if not isinstance(names, list) or not isinstance(namespace, str):
+        raise ConsumptionRefused("dispatched_job_mismatch")
+    fields["dispatched_job"] = dict(job)
+    fields["image"] = {
+        key: image[key] for key in ("planned_repository", "planned_digest", "source")
+    }
+    fields["job_binding_names"] = list(names)
+    fields["secrets_namespace"] = namespace
+    fields["descriptor_digest"] = _descriptor_digest(resolution)
+    return fields
+
+
 class ConsumptionService:
     def __init__(self, backend: ConsumptionBackend) -> None:
         self._backend = backend
@@ -231,6 +306,7 @@ class ConsumptionService:
                 db, request=request, store_now=call.store_now
             )
             _own(call, resolution.target_ref)
+            plan = _plan_fields(resolution)
         except ConsumptionRefused as refusal:
             return _refusal(refusal)
         return HandlerResult(
@@ -239,6 +315,7 @@ class ConsumptionService:
                 "dispatch_id": resolution.dispatch_id,
                 "resolution_id": resolution.resolution_id,
                 "context": dict(resolution.context),
+                **plan,
             },
         )
 
@@ -300,7 +377,12 @@ class ConsumptionService:
         )
         if outcome.replayed:
             return self._replay(call, outcome.result)
-        return HandlerResult(200, {"committed": outcome.result["marker"]})
+        marker = outcome.result["marker"]
+        extra: dict[str, object] = {}
+        if isinstance(marker, Mapping) and "lease_expires_at" in marker:
+            # the run_job entry point reads the lease deadline at the top level
+            extra["lease_expires_at"] = marker["lease_expires_at"]
+        return HandlerResult(200, {"committed": marker, **extra})
 
     def _replay(
         self, call: AuthenticatedCall, stored: Mapping[str, Any]
