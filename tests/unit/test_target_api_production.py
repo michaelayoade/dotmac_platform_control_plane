@@ -888,6 +888,90 @@ def test_the_presented_documents_are_a_closed_set(
     assert result.status == 400 and "finalize" not in log
 
 
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda b: {**b, "unknown": 1},
+        lambda b: {k: v for k, v in b.items() if k != "lease_id"},
+        lambda b: {**b, "presentation": PRESENTATION},  # the old top-level spelling
+        lambda b: {**b, "presented": {**b["presented"], "extra": {}}},
+    ],
+)
+def test_every_consume_body_is_a_closed_key_set(
+    db: Session, mutate: Callable[[dict[str, Any]], dict[str, Any]]
+) -> None:
+    attempt = _seed(db, attempt_id=UUID(DISPATCH))
+    log: list[str] = []
+    service, _ = _service(FakeOps(attempt, log), FakeLeaseStore(log))
+    result = service.consume(_call(), db, mutate(dict(CONSUME_BODY)))
+    assert result.status == 400 and result.body == {"error": "bad_request"}
+    assert log == [] or "finalize" not in log
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda b: {**b, "unknown": 1},
+        lambda b: {**b, "presented": {}},  # a consume field is not a resolve field
+        lambda b: {**b, "resolution_id": "x"},  # makes it a consume-shaped body
+    ],
+)
+def test_every_resolve_body_is_a_closed_key_set(
+    db: Session, mutate: Callable[[dict[str, Any]], dict[str, Any]]
+) -> None:
+    attempt = _seed(db, attempt_id=UUID(DISPATCH))
+    log: list[str] = []
+    service, _ = _service(FakeOps(attempt, log), FakeLeaseStore(log))
+    result = service.resolve(_call(), db, mutate(dict(RESOLVE_BODY)))
+    assert result.status == 400 and log == []
+
+
+def test_run_job_uses_the_same_routes_and_closed_bodies_as_deploy(db: Session) -> None:
+    """H2, server half. No new route (so no new Control request check): the
+    bindings' `resolve_run_job` and `consume_run_job` post the SAME two bodies, and
+    the operation is the PLAN's. resolve answers the job fields, consume answers the
+    top-level `lease_expires_at` (epoch seconds)."""
+    attempt = _seed(db, attempt_id=UUID(DISPATCH), operation="run_job")
+    log: list[str] = []
+    service, _ = _service(FakeOps(attempt, log), FakeLeaseStore(log))
+    resolved = service.resolve(_call(), db, RESOLVE_BODY)
+    assert resolved.status == 200
+    for key in (
+        "operation",
+        "dispatched_job",
+        "image",
+        "job_binding_names",
+        "secrets_namespace",
+        "descriptor_digest",
+    ):
+        assert key in resolved.body, key
+    assert resolved.body["operation"] == "run_job"
+    consumed = service.consume(_call(), db, CONSUME_BODY)
+    assert consumed.status == 200
+    assert type(consumed.body["lease_expires_at"]) is int
+    # a replay is a 409 `already_consumed` with the marker, which D maps to refusal
+    from vendor_cp.deployment.target_api.consumption import _ledger_key
+
+    assert _ledger_key(DISPATCH) == f"control-dispatch:{DISPATCH}"
+
+
+def test_a_standing_that_is_not_this_runs_lease_gives_no_deadline(db: Session) -> None:
+    attempt = _seed(db, attempt_id=UUID(DISPATCH), operation="run_job")
+    log: list[str] = []
+    store = FakeLeaseStore(log)
+    original = store.standing
+
+    def other_run(host_id: str) -> Any:
+        row = original(host_id)
+        row.dispatch_run = f"{TARGET}#someone-else"
+        return row
+
+    store.standing = other_run  # type: ignore[method-assign]
+    service, _ = _service(FakeOps(attempt, log), store)
+    result = service.consume(_call(), db, CONSUME_BODY)
+    assert (result.status, result.body) == (409, {"error": "no_covering_lease"})
+
+
 def test_an_unwrapped_backend_can_never_consume(db: Session) -> None:
     """The lease port is the 5c wrapper's: without it nothing is consumed."""
     backend = ProductionConsumptionBackend(FakeOps(uuid4(), []).build())

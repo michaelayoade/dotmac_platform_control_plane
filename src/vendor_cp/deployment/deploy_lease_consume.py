@@ -122,14 +122,24 @@ class LeaseCoveringBackend:
             # store time from the lease role; a lease that is not the held one
             # covers nothing.
             marker["lease_expires_at"] = self._deadline(
-                db, resolution.target_ref, str(request.get("lease_id"))
+                db,
+                resolution.target_ref,
+                resolution.dispatch_id,
+                str(request.get("lease_id")),
             )
         return marker
 
-    def _deadline(self, db: Any, target_ref: str, lease_id: str) -> int:
+    def _deadline(
+        self, db: Any, target_ref: str, dispatch_id: str, lease_id: str
+    ) -> int:
         host_id = target_ref.split("/")[2]
         with self._stores(db) as store:
             standing = store.standing(host_id)
-        if standing.standing != "held" or str(standing.lease_id) != lease_id:
+        if (
+            standing.standing != "held"
+            or str(standing.lease_id) != lease_id
+            # the lease's own coordinate: the standing must be THIS run's lease
+            or standing.dispatch_run != dispatch_run(target_ref, dispatch_id)
+        ):
             raise ConsumptionRefused("no_covering_lease")
         return int(standing.expires_at.timestamp())

@@ -99,7 +99,9 @@ __all__ = [
     "ProductionConsumptionBackend",
     "ProductionLeasePort",
     "ProductionMaterialsSource",
+    "CONSUME_KEYS",
     "RECONCILE_MARKER_SCHEMA",
+    "RESOLVE_KEYS",
     "control_ops",
     "materials_contract_v2",
     "reconcile_marker_digest",
@@ -402,6 +404,38 @@ def _mapping(value: object) -> Mapping[str, Any] | None:
 
 
 _PRESENTED_KEYS: Final = frozenset({"presentation", "candidate", "installed"})
+#: The CLOSED request bodies (one wire, specified once: `RESOLVE_KEYS` and
+#: `CONSUME_KEYS` are what `tests/unit/test_target_wire_roundtrip.py` pins against
+#: the bindings' own builder). `run_job` uses the SAME two routes and bodies as
+#: `deploy`: the operation is the plan's, never a request field.
+RESOLVE_KEYS: Final = frozenset({"dispatch_id", "presentation"})
+CONSUME_KEYS: Final = frozenset(
+    {
+        "dispatch_id",
+        "resolution_id",
+        "lease_id",
+        "authorization_material_json",
+        "dispatch_material_json",
+        "expected_execution_plan_digest",
+        "control_consumption_ref",
+        "expected_context",
+        "presented",
+    }
+)
+
+
+def _wire_keys(request: Mapping[str, object]) -> frozenset[str]:
+    """Which wire this body is, and refuse any key set that is neither.
+
+    A body carrying `resolution_id` is a consume; anything else is a resolve. An
+    unknown, missing or extra key is `bad_request`, so the server never accepts a
+    shape the bindings do not send.
+    """
+    keys = frozenset(request)
+    wire = CONSUME_KEYS if "resolution_id" in keys else RESOLVE_KEYS
+    if keys != wire:
+        raise ConsumptionRefused("bad_request", 400)
+    return wire
 
 
 def _presented(request: Mapping[str, object]) -> Mapping[str, Any]:
@@ -480,11 +514,12 @@ class ProductionConsumptionBackend:
         ops = self._ops
         dispatch_id = request.get("dispatch_id")
         attempt_id = _uuid(dispatch_id)
-        presentation_doc = request.get("presentation")
-        if presentation_doc is None:
-            presented = request.get("presented")
-            if isinstance(presented, Mapping):
-                presentation_doc = presented.get("presentation")
+        wire = _wire_keys(request)
+        presentation_doc = (
+            request.get("presentation")
+            if wire == RESOLVE_KEYS
+            else _presented(request).get("presentation")
+        )
         if attempt_id is None or not isinstance(presentation_doc, Mapping):
             raise ConsumptionRefused("bad_request", 400)
         try:

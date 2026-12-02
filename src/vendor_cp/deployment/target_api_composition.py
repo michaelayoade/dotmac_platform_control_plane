@@ -91,6 +91,7 @@ from vendor_cp.deployment.target_refusals import (
 )
 
 __all__ = [
+    "POOL_BOUND",
     "TARGET_API_SURFACE",
     "TargetApiComposition",
     "compose_target_api",
@@ -150,22 +151,39 @@ class DatabaseNotConfigured(RuntimeError):
     """No platform database URL: the closed state `database_not_configured`."""
 
 
+#: The BOUND of this surface's own connection pool (Michael accepted a second pool,
+#: bounded). At most `PLATFORM_POOL_SIZE + PLATFORM_POOL_OVERFLOW` connections ever
+#: exist for the target API's request and clock sessions, in addition to the
+#: kernel's own pool and the lease role's (`deploy_lease_engine`, bounded the same
+#: way by the Kernel runtime defaults). WP8 reads the count back against this.
+PLATFORM_POOL_SIZE: Final = 2
+PLATFORM_POOL_OVERFLOW: Final = 2
+POOL_BOUND: Final = PLATFORM_POOL_SIZE + PLATFORM_POOL_OVERFLOW
+
+
 def _platform_sessions(env: Mapping[str, str]) -> Sessions:
-    """Platform sessions from the process's own URLs, not `dotmac_kernel.db`.
+    """Platform sessions from the process's own URL, not `dotmac_kernel.db`.
 
     `dotmac_kernel.db` importers are an inventory that is being RETIRED
     (`test_kernel_database_importers`), so this surface does not join it: it builds
-    a Kernel `DatabaseRuntime` over the same settings, exactly as the lease engine
-    does. Nothing connects until a request does.
+    a Kernel `DatabaseRuntime` over the platform URL, exactly as the lease engine
+    does. Only the PLATFORM engine is used: the runtime's app-side engine is given
+    the same URL, is never touched (lazy, zero connections) and its pool is pinned
+    to one. Nothing connects until a request does. When `dotmac_kernel.db` retires,
+    this reuses the app's single runtime instead.
     """
     platform_url = env.get("PLATFORM_DATABASE_URL", "").strip()
-    app_url = env.get("DATABASE_URL", "").strip() or platform_url
-    if not platform_url or not app_url:
+    if not platform_url:
         raise DatabaseNotConfigured("PLATFORM_DATABASE_URL is not supplied")
     from dotmac_kernel.session_runtime import DatabaseRuntime
 
     runtime = DatabaseRuntime.from_urls(
-        database_url=app_url, platform_database_url=platform_url
+        database_url=platform_url,
+        platform_database_url=platform_url,
+        pool_size=1,
+        max_overflow=0,
+        platform_pool_size=PLATFORM_POOL_SIZE,
+        platform_max_overflow=PLATFORM_POOL_OVERFLOW,
     )
     return runtime.platform_session  # type: ignore[no-any-return]
 
