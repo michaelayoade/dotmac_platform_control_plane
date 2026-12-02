@@ -46,7 +46,7 @@ EXPECTED_CLOSURE = {
     "vendor_cp",  # the package root (an `__init__` runs on any import)
     "vendor_cp.deployment",  # ditto
     "vendor_cp.deployment.clock_skew",  # the skew bound, free of any database
-    "vendor_cp.deployment.control_security",  # the pinned identities, Control lazily
+    "vendor_cp.deployment.control_security",  # the pinned identities
     "vendor_cp.deployment.deploy_unit_effects",  # 5a: params.env / legacy checks
     "vendor_cp.deployment.foundation_bindings",  # the entry point
     "vendor_cp.deployment.release_evidence_policy",  # the evidence trust policy
@@ -54,7 +54,7 @@ EXPECTED_CLOSURE = {
     "vendor_cp.deployment.target_api",  # the package root of the client
     "vendor_cp.deployment.target_api.client",  # the one channel
     "vendor_cp.deployment.target_effects",  # Foundation's exposure effects
-    "vendor_cp.deployment.target_providers",  # the lazy providers
+    "vendor_cp.deployment.target_providers",  # the providers (composed on first use)
     "vendor_cp.deployment.target_refusals",  # the typed refusals
     "vendor_cp.deployment.verification_identities",  # the pinned public identities
 }
@@ -98,13 +98,13 @@ def test_the_gate2_database_modules_are_not_reachable() -> None:
 def test_the_only_external_dependencies_are_the_three_allowed() -> None:
     assert set(CLOSURE["external"]) == {
         "cryptography",
-        "dotmac_deployment_control",  # lazily: attester, identities
-        "dotmac_deployment_foundation",  # lazily: F2, effects
+        "dotmac_deployment_control",  # with the client; loads SQLAlchemy/Kernel/FastAPI
+        "dotmac_deployment_foundation",  # imported on use: F2, effects
     }, CLOSURE["external"]
 
 
 def test_the_sensitivity_of_the_closure_measure() -> None:
-    """The measure must see a lazy import and a transitive one."""
+    """The measure must see a function-body import and a transitive one."""
     sources = {
         "vendor_cp": "",
         "vendor_cp.deployment": "",
@@ -157,17 +157,71 @@ assert sorted(result.kwargs) == [
     "deployment_admission_provider", "evidence_policy", "evidence_verifier",
     "provider",
 ]
-heavy = [
-    "psycopg", "psycopg2", "asyncpg", "alembic",
-    "vendor_cp.deployment.database_clock", "vendor_cp.deployment.consumption_scope",
-]
-print(json.dumps(sorted(m for m in heavy if m in sys.modules)))
+roots = sorted(
+    {{m.split(".")[0] for m in sys.modules
+     if m.split(".")[0] not in sys.stdlib_module_names and not m.startswith("_")}}
+)
+print(json.dumps({{"roots": roots, "modules": sorted(sys.modules)}}))
 """
 
 
-def test_bindings_runs_in_a_clean_interpreter_without_loading_a_database_driver() -> (
-    None
-):
+#: The third-party roots a clean `bindings()` may load, exactly. Importing Control
+#: (the contract module, with the client) loads SQLAlchemy, the Kernel and FastAPI
+#: as LIBRARIES; that is the accepted widening of W-WP10a-7 ("no database driver,
+#: DSN, engine or connection on the target"). A root not listed here is a new
+#: dependency of the target and needs a review, not just an update of this set.
+ALLOWED_LOADED_ROOTS = {
+    "annotated_types",
+    "anyio",
+    "argon2",
+    "cryptography",
+    "cython_runtime",
+    "dotenv",
+    "dotmac_deployment_control",
+    "dotmac_deployment_foundation",  # the stub the probe installs
+    "dotmac_kernel",
+    "email_validator",
+    "fastapi",
+    "greenlet",
+    "idna",
+    "jinja2",
+    "markupsafe",
+    "pydantic",
+    "pydantic_core",
+    "pydantic_settings",
+    "python_multipart",
+    "sniffio",
+    "sqlalchemy",
+    "starlette",
+    "typing_extensions",
+    "typing_inspection",
+    "vendor_cp",
+}
+#: Never loaded by `bindings()`, whatever else is: drivers, migrations, the
+#: server, and the Kernel's engine and session modules.
+FORBIDDEN_ROOTS = {
+    "psycopg",
+    "psycopg2",
+    "psycopg_pool",
+    "psycopg_binary",
+    "asyncpg",
+    "alembic",
+    "uvicorn",
+    "pg8000",
+    "aiosqlite",
+}
+FORBIDDEN_MODULES = {
+    "dotmac_kernel.db",
+    "dotmac_kernel.session_runtime",
+    "vendor_cp.deployment.database_clock",
+    "vendor_cp.deployment.consumption_scope",
+    "vendor_cp.deployment.consumption_watchdog",
+    "vendor_cp.deployment.host_admission_adapter",
+    "vendor_cp.deployment.foundation_execution_approval",
+}
+
+
+def test_bindings_loads_exactly_the_reviewed_modules_and_no_database_driver() -> None:
     env = {
         "HOST_ADMISSION_MATERIALS": "/nonexistent/a.json",
         "EXECUTION_CONTEXT_MATERIALS": "/nonexistent/b.json",
@@ -181,7 +235,15 @@ def test_bindings_runs_in_a_clean_interpreter_without_loading_a_database_driver(
         capture_output=True,
         text=True,
         check=False,
+        # no DATABASE_URL, no PG*: a target's environment
         env={"PATH": "/usr/bin:/bin"},
     )
     assert done.returncode == 0, done.stderr[-2000:]
-    assert json.loads(done.stdout.strip().splitlines()[-1]) == []
+    loaded = json.loads(done.stdout.strip().splitlines()[-1])
+    roots, modules = set(loaded["roots"]), set(loaded["modules"])
+    assert not roots & FORBIDDEN_ROOTS, sorted(roots & FORBIDDEN_ROOTS)
+    assert not modules & FORBIDDEN_MODULES, sorted(modules & FORBIDDEN_MODULES)
+    assert roots <= ALLOWED_LOADED_ROOTS, sorted(roots - ALLOWED_LOADED_ROOTS)
+    # SENSITIVITY: Control really is loaded, so the allow-list is measuring the
+    # widening it describes rather than an empty import.
+    assert {"dotmac_deployment_control", "sqlalchemy", "dotmac_kernel"} <= roots

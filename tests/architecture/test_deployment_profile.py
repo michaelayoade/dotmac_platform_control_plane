@@ -748,9 +748,9 @@ def test_m4_v2_is_declared_not_adopted() -> None:
         "src/vendor_cp/deployment/cp_transition_host.py",
         ".github/candidate/acceptance.sh",
     ):
-        assert PRODUCTION_DEPLOY_CONTROL_V2 not in (root / relative).read_text(), (
-            relative
-        )
+        assert (
+            PRODUCTION_DEPLOY_CONTROL_V2 not in (root / relative).read_text()
+        ), relative
 
 
 def test_m4_profile_is_declared_not_adopted() -> None:
@@ -762,9 +762,9 @@ def test_m4_profile_is_declared_not_adopted() -> None:
         "src/vendor_cp/deployment/cp_transition_host.py",
         ".github/candidate/acceptance.sh",
     ):
-        assert PRODUCTION_DEPLOY_CONTROL_V1 not in (root / relative).read_text(), (
-            relative
-        )
+        assert (
+            PRODUCTION_DEPLOY_CONTROL_V1 not in (root / relative).read_text()
+        ), relative
 
 
 def test_production_composed_v1_publishes_exactly_its_declared_inventory() -> None:

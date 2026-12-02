@@ -22,10 +22,13 @@ What it proves, each a refusal when false:
 * the wheel declares exactly ONE `dotmac_deployment_foundation.execution_bindings`
   entry, named `dotmac-control-plane`, pointing at `foundation_bindings:bindings`;
 * the static import closure of that module INSIDE the wheel (every `import`,
-  including the lazy ones in function bodies) reaches no database driver, ORM,
-  migration tool, Kernel or web framework of its own. Control and Foundation are
-  reached lazily and are listed, because Control itself imports SQLAlchemy and
-  the Kernel; the closure report says so rather than hiding it.
+  including those in function bodies) reaches no database driver, ORM,
+  migration tool, Kernel or web framework DIRECTLY. Control and Foundation are
+  other distributions and are listed, not walked: importing Control loads
+  SQLAlchemy, the Kernel and FastAPI as libraries. That is accepted as "no
+  database driver, DSN, engine or connection on the target", and the runtime
+  test pins the loaded set. The wheel is installed on the target `--no-deps`
+  from an explicit hash list (no psycopg, alembic or uvicorn).
 
 What it records, never proves: the wheel's sha256 against the image's own
 `distributions.json` wheel entry (`matches_image_wheel`). A zip is not
@@ -68,9 +71,10 @@ FORBIDDEN_EXTERNAL: Final = frozenset(
         "uvicorn",
     }
 )
-#: Reached only lazily and only on the paths that need them; their own
-#: dependencies are not walked (they are other distributions).
-LAZY_DISTRIBUTIONS: Final = frozenset(
+#: Other distributions the bindings import; their own dependencies are not walked.
+#: (Control is imported with the client and loads SQLAlchemy, the Kernel and
+#: FastAPI as libraries; Foundation is imported on use.)
+OTHER_DISTRIBUTIONS: Final = frozenset(
     {"dotmac_deployment_control", "dotmac_deployment_foundation"}
 )
 _DIGEST: Final = re.compile(r"sha256:[0-9a-f]{64}")
@@ -306,11 +310,18 @@ def build_record(
         "closure": {
             "internal_modules": len(closure["internal"]),
             "external_imports": sorted(closure["external"]),
-            "lazy_distributions": sorted(set(closure["external"]) & LAZY_DISTRIBUTIONS),
+            "other_distributions": sorted(
+                set(closure["external"]) & OTHER_DISTRIBUTIONS
+            ),
+            "install": (
+                "pip install --no-deps --no-index --require-hashes, from an "
+                "explicit hash list without psycopg, alembic or uvicorn"
+            ),
             "note": (
-                "dotmac_deployment_control imports the Kernel and SQLAlchemy as "
-                "its own dependencies; no module in this wheel opens a database "
-                "path (architecture test: no database reachable from bindings())"
+                "importing dotmac_deployment_control loads SQLAlchemy, the Kernel and "
+                "FastAPI as libraries; no module in this wheel opens a database "
+                "path, and no driver, DSN, engine or connection exists on the "
+                "target (architecture test pins the loaded module set)"
             ),
         },
         "requires_dist": requires_dist(wheel),
