@@ -1388,17 +1388,25 @@ def _enrolment(call: Callable[[], dict[str, str]]) -> dict[str, str]:
 
 
 def deployment_host_attester_challenge(args: argparse.Namespace) -> Result:
-    from vendor_cp.deployment.host_enrolment import new_attester_challenge
+    from vendor_cp.deployment.host_enrolment import (
+        ChallengeStore,
+        issue_attester_challenge,
+    )
 
+    data = _enrolment(
+        lambda: issue_attester_challenge(
+            ChallengeStore(args.challenge_dir), host_id=args.host_id
+        )
+    )
     return Result(
         command="deployment host-attester-challenge",
-        data={"nonce": new_attester_challenge()},
-        message="sign the possession message over this nonce with the transit key",
+        references=data,
+        message="single-use, expires in 10 minutes; sign the bound PoP message",
     )
 
 
 def deployment_enrol_host_attester(args: argparse.Namespace) -> Result:
-    from vendor_cp.deployment.host_enrolment import enrol_host_attester
+    from vendor_cp.deployment.host_enrolment import ChallengeStore, enrol_host_attester
 
     raw = read_bytes(args.request_file, what="host attester enrolment request")
     try:
@@ -1406,7 +1414,11 @@ def deployment_enrol_host_attester(args: argparse.Namespace) -> Result:
     except json.JSONDecodeError:
         raise refuse("usage.invalid_argument", "the request is not JSON") from None
     with platform_db() as db:
-        data = _enrolment(lambda: enrol_host_attester(db, request))
+        data = _enrolment(
+            lambda: enrol_host_attester(
+                db, request, store=ChallengeStore(args.challenge_dir)
+            )
+        )
         db.commit()
     return Result(
         command="deployment enrol-host-attester",
@@ -1438,6 +1450,77 @@ def deployment_enrol_presentation_key(args: argparse.Namespace) -> Result:
         references=data,
         message="enrolled PENDING: activate it only after possession is proven",
     )
+
+
+def deployment_enrol_target_credential(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import enrol_target_credential
+
+    with platform_db() as db:
+        data = _enrolment(
+            lambda: enrol_target_credential(
+                db,
+                command_id=args.command_id,
+                target_id=UUID(args.target_id),
+                key_id=args.key_id,
+                public_key_b64url=args.public_key_b64url,
+            )
+        )
+        db.commit()
+    return Result(
+        command="deployment enrol-target-credential",
+        references=data,
+        message="enrolled PENDING: activate it only after possession is proven",
+    )
+
+
+def deployment_possession_challenge(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import (
+        ChallengeStore,
+        issue_possession_challenge,
+    )
+
+    with platform_db() as db:
+        data = _enrolment(
+            lambda: issue_possession_challenge(
+                db,
+                ChallengeStore(args.challenge_dir),
+                credential_id=UUID(args.enrolment_id),
+                kind=args.kind,
+            )
+        )
+    return Result(
+        command=args.command,
+        references=data,
+        message="single-use, expires in 10 minutes; the key's holder signs it",
+    )
+
+
+def deployment_activate_by_possession(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import (
+        ChallengeStore,
+        activate_credential_by_possession,
+    )
+
+    try:
+        response = json.loads(
+            read_bytes(args.response_file, what="possession response")
+        )
+    except json.JSONDecodeError:
+        raise refuse("usage.invalid_argument", "the response is not JSON") from None
+    with platform_db() as db:
+        data = _enrolment(
+            lambda: activate_credential_by_possession(
+                db,
+                ChallengeStore(args.challenge_dir),
+                command_id=args.command_id,
+                credential_id=UUID(args.enrolment_id),
+                kind=args.kind,
+                challenge_id=args.challenge_id,
+                response=response,
+            )
+        )
+        db.commit()
+    return Result(command=args.command, references=data)
 
 
 def deployment_bind_target_host(args: argparse.Namespace) -> Result:

@@ -621,6 +621,8 @@ def build_parser() -> _Parser:
         "host-attester-challenge",
         "print a fresh nonce for the host attester key's possession proof",
     )
+    challenge.add_argument("--host-id", required=True)
+    challenge.add_argument("--challenge-dir", required=True)
     challenge.set_defaults(handler=commands.deployment_host_attester_challenge)
 
     enrol_attester = _command(
@@ -632,6 +634,7 @@ def build_parser() -> _Parser:
     enrol_attester.add_argument(
         "--request-file", required=True, help="closed JSON request (see the runbook)"
     )
+    enrol_attester.add_argument("--challenge-dir", required=True)
     enrol_attester.set_defaults(handler=commands.deployment_enrol_host_attester)
 
     enrol_pres = _command(
@@ -645,6 +648,52 @@ def build_parser() -> _Parser:
     enrol_pres.add_argument("--key-id", required=True)
     enrol_pres.add_argument("--public-key-b64url", required=True)
     enrol_pres.set_defaults(handler=commands.deployment_enrol_presentation_key)
+
+    enrol_target = _command(
+        deployment_sub,
+        "deployment",
+        "enrol-target-credential",
+        "enrol a target's API (execution-observation) public key (stays pending)",
+    )
+    enrol_target.add_argument("--command-id", required=True)
+    enrol_target.add_argument("--target-id", required=True)
+    enrol_target.add_argument("--key-id", required=True)
+    enrol_target.add_argument("--public-key-b64url", required=True)
+    enrol_target.set_defaults(handler=commands.deployment_enrol_target_credential)
+
+    for noun, kind, what in (
+        ("presentation", "presentation", "host presentation key"),
+        ("target-credential", "target", "target API key"),
+    ):
+        issue_cmd = _command(
+            deployment_sub,
+            "deployment",
+            f"{noun}-challenge"
+            if kind == "presentation"
+            else "target-credential-challenge",
+            f"issue a possession challenge for a pending {what}",
+        )
+        issue_cmd.add_argument("--enrolment-id", required=True)
+        issue_cmd.add_argument("--challenge-dir", required=True)
+        issue_cmd.set_defaults(
+            handler=commands.deployment_possession_challenge, kind=kind
+        )
+        activate_cmd = _command(
+            deployment_sub,
+            "deployment",
+            "activate-presentation-key"
+            if kind == "presentation"
+            else "activate-target-credential",
+            f"activate a pending {what} once possession is proven",
+        )
+        activate_cmd.add_argument("--command-id", required=True)
+        activate_cmd.add_argument("--enrolment-id", required=True)
+        activate_cmd.add_argument("--challenge-id", required=True)
+        activate_cmd.add_argument("--response-file", required=True)
+        activate_cmd.add_argument("--challenge-dir", required=True)
+        activate_cmd.set_defaults(
+            handler=commands.deployment_activate_by_possession, kind=kind
+        )
 
     bind_host = _command(
         deployment_sub,
