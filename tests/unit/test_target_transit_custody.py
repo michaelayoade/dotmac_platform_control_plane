@@ -483,7 +483,9 @@ def test_the_module_is_imported_only_by_the_producer_command() -> None:
                 names = [a.name for a in node.names]
             if any(name.endswith("transit_custody") for name in names):
                 importers.append(path.name)
-    assert set(importers) <= {"materials_producer.py"}
+    # `dispatch_issuer.py` is the issuance half of the former producer (Q-W8);
+    # it opens custody lazily for the operator CLI. Still never a route or main.
+    assert set(importers) <= {"materials_producer.py", "dispatch_issuer.py"}
 
 
 # ── token role (review F13) ─────────────────────────────────────────────────

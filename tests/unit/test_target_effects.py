@@ -1,4 +1,7 @@
-"""Thin target-side effects factories return Foundation's own effects."""
+"""The thin target-side exposure factory returns Foundation's own effects.
+
+The deploy effects are built from verified materials (`test_target_bindings`).
+"""
 
 from __future__ import annotations
 
@@ -61,26 +64,6 @@ def _install_foundation(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return seen
 
 
-def test_build_effects_returns_foundations_own_effects_with_pinned_tools(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    seen = _install_foundation(monkeypatch)
-    spec = object()
-    effects = target_effects.build_target_effects(spec, "/srv/deploy")
-    assert type(effects) is seen["effects_type"]
-    given_spec, deploy_dir, kwargs = seen["effects"]
-    assert given_spec is spec and deploy_dir == Path("/srv/deploy")
-    # Same construction as Foundation's in-package provider: tools resolved
-    # through Foundation's own pinned-toolchain check, and no runner supplied,
-    # so Foundation's local subprocess runner is the one in force.
-    assert kwargs == {"docker_bin": "/usr/bin/docker", "git_bin": "/usr/bin/git"}
-    assert "runner" not in kwargs
-    assert seen["resolved"] == [
-        ("docker_bin", "/usr/bin/docker"),
-        ("git_bin", "/usr/bin/git"),
-    ]
-
-
 def test_build_exposure_effects_uses_foundations_local_runner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -93,16 +76,10 @@ def test_build_exposure_effects_uses_foundations_local_runner(
     assert kwargs == {"deploy_dir": Path("/srv/deploy"), "runner": seen["runner"]}
 
 
-@pytest.mark.parametrize(
-    "factory",
-    [
-        target_effects.build_target_effects,
-        target_effects.build_target_exposure_effects,
-    ],
-)
 def test_missing_foundation_refuses_typed_not_with_an_import_error(
-    monkeypatch: pytest.MonkeyPatch, factory: Any
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    factory = target_effects.build_target_exposure_effects
     for name in (
         "dotmac_deployment_foundation",
         "dotmac_deployment_foundation.providers.compose_host",

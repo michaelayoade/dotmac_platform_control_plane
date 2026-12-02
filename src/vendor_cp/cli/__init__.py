@@ -286,6 +286,24 @@ def build_parser() -> _Parser:
     record_deploy_unit.add_argument("--product-spec-digest")
     record_deploy_unit.set_defaults(handler=commands.release_record_deploy_unit)
 
+    sign_evidence = _command(
+        release_sub,
+        "release",
+        "sign-evidence",
+        "check a CI run through a pinned gh, then sign its release evidence",
+    )
+    for flag in (
+        "--repository",
+        "--workflow-path",
+        "--source-revision",
+        "--run-id",
+        "--gh-path",
+        "--gh-sha256",
+        "--out-dir",
+    ):
+        sign_evidence.add_argument(flag, required=True)
+    sign_evidence.set_defaults(handler=commands.release_sign_evidence)
+
     verify_held = _command(
         release_sub,
         "release",
@@ -513,6 +531,17 @@ def build_parser() -> _Parser:
     )
     desired.add_argument("--licence-ref")
     desired.add_argument(
+        "--descriptor-path",
+        help="descriptor-backed target: the released deploy-unit.toml path",
+    )
+    desired.add_argument(
+        "--param",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="descriptor-backed target: one typed param (repeatable)",
+    )
+    desired.add_argument(
         "--expect-record-version",
         type=int,
         help="refuse unless the target is still at exactly this record version",
@@ -532,6 +561,12 @@ def build_parser() -> _Parser:
     propose.add_argument("--policy-code", required=True)
     propose.add_argument("--policy-version", type=int, required=True)
     propose.add_argument("--actor-ref")
+    # Descriptor-backed targets only (AB-11); every other target still refuses.
+    propose.add_argument("--operation", choices=("deploy", "rollback", "run_job"))
+    propose.add_argument("--descriptor-digest")
+    propose.add_argument("--execution-plan-digest")
+    propose.add_argument("--lease-ttl", type=int)
+    propose.add_argument("--loopback-port", type=int)
     propose.set_defaults(handler=commands.deployment_propose)
 
     authorize = _command(
@@ -542,7 +577,12 @@ def build_parser() -> _Parser:
     )
     authorize.add_argument("--command-id", required=True)
     authorize.add_argument("--plan-id", required=True)
-    authorize.add_argument("--approval-request-id", required=True)
+    authorize.add_argument(
+        "--approval-request-id",
+        "--decision-ref",
+        dest="approval_request_id",
+        required=True,
+    )
     authorize.add_argument("--rollout-ref", required=True)
     authorize.add_argument("--reason")
     authorize.add_argument("--actor-ref")
@@ -551,7 +591,87 @@ def build_parser() -> _Parser:
         help="refuse with exit 6 unless the frozen plan digest is exactly this",
     )
     authorize.add_argument("--expect-plan-version", type=int)
+    # Descriptor-backed targets only (AB-11): custody signs; the transit token
+    # is piped on stdin, never on argv.
+    authorize.add_argument("--expires-at", help="ISO-8601, aware, within 4 hours")
+    authorize.add_argument("--custody", choices=("transit",))
+    authorize.add_argument("--custody-config")
+    authorize.add_argument(
+        "--envelope-out", help="create-only 0600 file for the signed envelope"
+    )
     authorize.set_defaults(handler=commands.deployment_authorize)
+
+    dispatch_cmd = _command(
+        deployment_sub,
+        "deployment",
+        "dispatch",
+        "dispatch an authorized rollout of a descriptor-backed target",
+    )
+    dispatch_cmd.add_argument("--command-id", required=True)
+    dispatch_cmd.add_argument("--target-id", required=True)
+    dispatch_cmd.add_argument("--rollout-ref", required=True)
+    dispatch_cmd.add_argument("--custody", choices=("transit",), required=True)
+    dispatch_cmd.add_argument("--custody-config", required=True)
+    dispatch_cmd.set_defaults(handler=commands.deployment_dispatch)
+
+    # ── host admission enrolment (AB-10, CP side) ──────────────────────────
+    challenge = _command(
+        deployment_sub,
+        "deployment",
+        "host-attester-challenge",
+        "print a fresh nonce for the host attester key's possession proof",
+    )
+    challenge.set_defaults(handler=commands.deployment_host_attester_challenge)
+
+    enrol_attester = _command(
+        deployment_sub,
+        "deployment",
+        "enrol-host-attester",
+        "enrol a host's installed-host attester key as its root",
+    )
+    enrol_attester.add_argument(
+        "--request-file", required=True, help="closed JSON request (see the runbook)"
+    )
+    enrol_attester.set_defaults(handler=commands.deployment_enrol_host_attester)
+
+    enrol_pres = _command(
+        deployment_sub,
+        "deployment",
+        "enrol-presentation-key",
+        "enrol a host's presentation public key (stays pending)",
+    )
+    enrol_pres.add_argument("--command-id", required=True)
+    enrol_pres.add_argument("--target-id", required=True)
+    enrol_pres.add_argument("--key-id", required=True)
+    enrol_pres.add_argument("--public-key-b64url", required=True)
+    enrol_pres.set_defaults(handler=commands.deployment_enrol_presentation_key)
+
+    bind_host = _command(
+        deployment_sub,
+        "deployment",
+        "bind-target-host",
+        "bind a target to its fleet host",
+    )
+    bind_host.add_argument("--target-id", required=True)
+    bind_host.add_argument("--host-id", required=True)
+    bind_host.set_defaults(handler=commands.deployment_bind_target_host)
+
+    policy_cmd = _command(
+        deployment_sub,
+        "deployment",
+        "set-admission-policy",
+        "set or revise a target's host-admission policy",
+    )
+    for flag in (
+        "--target-id",
+        "--candidate-root-subject",
+        "--candidate-audience",
+        "--installed-audience",
+        "--expected-foundation-package",
+    ):
+        policy_cmd.add_argument(flag, required=True)
+    policy_cmd.add_argument("--revise", action="store_true")
+    policy_cmd.set_defaults(handler=commands.deployment_set_admission_policy)
 
     plan = _command(deployment_sub, "deployment", "plan", "read a plan")
     plan.add_argument("plan_id")

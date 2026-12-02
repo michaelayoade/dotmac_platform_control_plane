@@ -17,6 +17,7 @@ from uuid import uuid4
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from vendor_cp.deployment import dispatch_issuer
 from vendor_cp.deployment import materials_producer as producer
 from vendor_cp.deployment.target_refusals import (
     FoundationBindingsUnavailable,
@@ -170,7 +171,7 @@ def _request(plan_id: Any) -> producer.IssueDispatchRequest:
 
 @pytest.fixture(autouse=True)
 def _no_installed_custody(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(producer, "_CUSTODY", None)
+    monkeypatch.setattr(dispatch_issuer, "_CUSTODY", None)
 
 
 def test_with_no_custody_nothing_is_issued_and_no_stage_runs(
