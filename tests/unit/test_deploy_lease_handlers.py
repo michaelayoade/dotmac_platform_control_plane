@@ -36,6 +36,7 @@ from uuid import UUID
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from dotmac_deployment_control import target_api as c
 from dotmac_kernel.testing import create_test_engine, isolated_session
 from target_api_support import (
     BASE,
@@ -68,7 +69,6 @@ from vendor_cp.deployment.deploy_lease_handlers import (
     refusal_http_status,
 )
 from vendor_cp.deployment.lease_store import REFUSAL_CODES
-from vendor_cp.deployment.target_api import contract as c
 from vendor_cp.deployment.target_api.auth import AuthenticatedCall, TargetPrincipal
 from vendor_cp.deployment.target_api.consumption import (
     ConsumptionService,

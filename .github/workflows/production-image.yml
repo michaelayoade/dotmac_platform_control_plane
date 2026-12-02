@@ -287,3 +287,104 @@ jobs:
             # Remove only this fixture tag, never force-remove shared images.
             docker image rm "$NATIVE_SOURCE_IMAGE"
           fi
+
+  # ── AB-13: the CP bindings wheel, built from the SAME commit as the image ───
+  #
+  # The target's agent venv installs this wheel (and only this wheel, plus the
+  # pinned Control a19, Foundation and cryptography) at WP10 E3, by hash:
+  # `pip --no-index --require-hashes`. It is the distribution whose single
+  # `execution_bindings` entry point Foundation's discovery loads on the target.
+  #
+  # It runs after publication and changes nothing the image holds. It builds the
+  # wheel with the hash-pinned Poetry bootstrap and NO dependency install and NO
+  # credential (`poetry build` needs neither), at the exact revision the image was
+  # built from, records `wheel_sha256` beside the release receipt, and proves two
+  # things the target depends on: discovery in a clean venv returns exactly one
+  # entry, and the bindings' import closure reaches no database driver, ORM,
+  # Kernel or web framework (`scripts/bindings_wheel.py`, the same closure the
+  # architecture test measures).
+  #
+  # It also compares the wheel's sha256 with the one the image recorded in its
+  # own `distributions.json`. A match says the installed-on-target wheel IS the
+  # image's wheel; a mismatch is REPORTED, not fatal, because a zip is not
+  # guaranteed reproducible and the target installs the recorded hash either way.
+  bindings-wheel:
+    needs: candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SOURCE_SHA: ${{ needs.candidate.outputs.source_sha }}
+      IMAGE_REFERENCE: ${{ needs.candidate.outputs.reference }}
+    steps:
+      - name: Check out exactly the revision the image was built from
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.candidate.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Assert the checkout is that revision
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/setup-poetry
+
+      - name: Fetch the release receipt and the image's distribution digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-receipt-${{ needs.candidate.outputs.source_sha }}
+          path: receipt
+
+      - name: Build the wheel (no dependencies, no credential)
+        run: |
+          set -euo pipefail
+          poetry build --no-interaction --no-ansi --format wheel
+          test "$(find dist -name '*.whl' | wc -l)" -eq 1
+
+      - name: Discovery in a clean venv returns exactly the one bindings entry
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/discovery"
+          "$RUNNER_TEMP/discovery/bin/pip" install --disable-pip-version-check \
+            --no-deps --no-index dist/*.whl
+          "$RUNNER_TEMP/discovery/bin/python" -I - <<'PY'
+          import importlib.metadata as metadata
+
+          group = "dotmac_deployment_foundation.execution_bindings"
+          entries = list(metadata.entry_points(group=group))
+          assert [e.name for e in entries] == ["dotmac-control-plane"], entries
+          assert entries[0].dist.metadata["Name"] == "dotmac-vendor-control-plane"
+          print("discovery returns exactly dotmac-control-plane")
+          PY
+
+      - name: Record the wheel and prove its import closure
+        run: |
+          set -euo pipefail
+          python3 -I scripts/bindings_wheel.py record \
+            --wheel dist/*.whl \
+            --distributions receipt/candidate-distributions.json \
+            --source-revision "$SOURCE_SHA" \
+            --reference "$IMAGE_REFERENCE" \
+            --out bindings-wheel.json
+          {
+            echo '### Bindings wheel'
+            echo '```json'
+            cat bindings-wheel.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the wheel and its record
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bindings-wheel-${{ needs.candidate.outputs.source_sha }}
+          path: |
+            dist/*.whl
+            bindings-wheel.json
+          if-no-files-found: error
+          retention-days: 90

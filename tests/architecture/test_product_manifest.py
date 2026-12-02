@@ -99,14 +99,23 @@ def test_the_accepted_and_prospective_manifests_differ_only_by_the_adoption() ->
     before = {m["code"]: m for m in accepted["modules"]}
     after = {m["code"]: m for m in prospective["modules"]}
     # Gate-0 C2 S4 adds withdrawal-conflict resolution; deploy-agent source
-    # composition adds its evidence adapter while runtime activation stays opt-in.
-    assert set(after) - set(before) == {"withdrawal_conflicts", "deploy_agent"}
+    # composition adds its evidence adapter while runtime activation stays opt-in;
+    # AB12-S adds the `deploy_target_api` surface (published only by M4 v2).
+    assert set(after) - set(before) == {
+        "withdrawal_conflicts",
+        "deploy_agent",
+        "deploy_target_api",
+    }
     assert set(before) <= set(after)
     assert after["withdrawal_conflicts"] == {
         "code": "withdrawal_conflicts",
         "source": "assembly",
     }
     assert after["deploy_agent"] == {"code": "deploy_agent", "source": "assembly"}
+    assert after["deploy_target_api"] == {
+        "code": "deploy_target_api",
+        "source": "assembly",
+    }
     changed = sorted(code for code in before if before[code] != after[code])
     # The adopted modules: Approvals, Commercial Agreements and Control.
     assert changed == ["approvals", "commercial_agreements", "deployment_control"]

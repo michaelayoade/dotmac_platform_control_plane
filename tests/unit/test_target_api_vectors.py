@@ -7,9 +7,9 @@ file is vendored byte-identical and never edited here; a `_v2` file is a Control
 release followed by a CP pin change.
 
 Groups that exercise the SERVER are driven over HTTP through `build_router`.
-Groups that are pure functions of the contract are replayed against the mirror
-(`target_api.contract`), which keeps the mirror honest until lane 5a pins a18 and
-deletes it. Every group of the file must be accounted for in one of the two
+Groups that are pure functions of the contract are replayed against Control's own
+`dotmac_deployment_control.target_api` (the a17 mirror is gone: 5b ruling 6(a)).
+Every group of the file must be accounted for in one of the two
 tables below, so a group added by a later Control release cannot be skipped.
 """
 
@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import Any
 
 import pytest
+from dotmac_deployment_control import target_api as c
 from target_api_support import (
     BASE,
     PINNED_VECTOR_SHA256,
@@ -41,7 +42,6 @@ from target_api_support import (
     vectors,
 )
 
-from vendor_cp.deployment.target_api import contract as c
 from vendor_cp.deployment.target_api.auth import (
     KernelNonceLedger,
     TargetRequestAuthenticator,

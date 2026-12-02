@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from dotmac_deployment_control import target_api as c
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from route_dependency_graph import (
@@ -18,7 +19,6 @@ from route_dependency_graph import (
     dependency_calls,
 )
 
-from vendor_cp.deployment.target_api import contract as c
 from vendor_cp.deployment.target_api.router import build_router
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,10 +53,10 @@ def test_the_authenticator_calls_the_contract_check_and_never_builds_a_message()
     assert c.audit_router_source(source) == []
 
 
-def test_no_module_but_the_mirror_defines_a_signed_message_or_a_header_name() -> None:
+def test_no_module_but_the_signer_defines_a_signed_message_or_a_header_name() -> None:
     literals = {c.REQUEST_PURPOSE, c.RESPONSE_PURPOSE, "x-dotmac-"}
     for path in sorted(PACKAGE.glob("*.py")):
-        if path.name in {"contract.py", "response_signing.py"}:
+        if path.name == "response_signing.py":
             continue
         text = path.read_text(encoding="utf-8").lower()
         for literal in literals:
@@ -78,10 +78,30 @@ def test_the_target_api_has_no_database_dsn_engine_or_foundation_import() -> Non
             assert "DATABASE_URL" not in text, path.name
 
 
-def test_lane_5b_does_not_compose_the_router_into_any_profile() -> None:
-    """Mounting is lane 5a's (the M4 profile); until then nothing is reachable."""
-    assembly = (ROOT / "src" / "vendor_cp" / "assembly.py").read_text(encoding="utf-8")
-    assert "target_api" not in assembly
+def test_the_router_is_composed_only_through_the_deploy_target_api_surface() -> None:
+    """AB12-S: the router has ONE mount, a surface only M4 v2 inventories.
+
+    Profiles (`test_deployment_profile`) prove which profile publishes it. This
+    proves the source side: the only module that binds the router into a manifest
+    is `deploy_target_api/feature.py`, and no other module mounts it.
+    """
+    mounts = [
+        path.relative_to(ROOT / "src").as_posix()
+        for path in sorted((ROOT / "src").rglob("*.py"))
+        if "include_router" in path.read_text(encoding="utf-8")
+        and "target_api" in path.read_text(encoding="utf-8")
+    ]
+    assert mounts == []
+    feature = (ROOT / "src/vendor_cp/deploy_target_api/feature.py").read_text(
+        encoding="utf-8"
+    )
+    assert "routers=[router]" in feature
+    importers = [
+        path.relative_to(ROOT / "src").as_posix()
+        for path in sorted((ROOT / "src").rglob("*.py"))
+        if "target_api.runtime import router" in path.read_text(encoding="utf-8")
+    ]
+    assert importers == ["vendor_cp/deploy_target_api/feature.py"]
 
 
 def _control_pin() -> int:

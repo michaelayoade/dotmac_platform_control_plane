@@ -31,8 +31,16 @@ from typing import Any, Final
 
 from sqlalchemy.orm import Session
 
-from vendor_cp.deployment.deploy_lease import DeployLeaseRefused, dispatch_run
-from vendor_cp.deployment.target_api.consumption import ConsumptionBackend, Resolution
+from vendor_cp.deployment.deploy_lease import (
+    RUN_JOB_OPERATION,
+    DeployLeaseRefused,
+    dispatch_run,
+)
+from vendor_cp.deployment.target_api.consumption import (
+    ConsumptionBackend,
+    ConsumptionRefused,
+    Resolution,
+)
 
 __all__ = ["COVERING_REFUSALS", "LeaseCoveringBackend"]
 
@@ -102,6 +110,26 @@ class LeaseCoveringBackend:
         request: Mapping[str, object],
         store_now: datetime,
     ) -> Mapping[str, object]:
-        return self._inner.commit_consumption(
-            db, resolution=resolution, request=request, store_now=store_now
+        marker = dict(
+            self._inner.commit_consumption(
+                db, resolution=resolution, request=request, store_now=store_now
+            )
         )
+        if resolution.operation == RUN_JOB_OPERATION:
+            # Foundation's operator-job entry point REQUIRES the lease deadline
+            # (epoch seconds) learned at consume and refuses a job without it
+            # (`job_deadline_invalid`). It is the held lease's own expiry, read on
+            # store time from the lease role; a lease that is not the held one
+            # covers nothing.
+            marker["lease_expires_at"] = self._deadline(
+                db, resolution.target_ref, str(request.get("lease_id"))
+            )
+        return marker
+
+    def _deadline(self, db: Any, target_ref: str, lease_id: str) -> int:
+        host_id = target_ref.split("/")[2]
+        with self._stores(db) as store:
+            standing = store.standing(host_id)
+        if standing.standing != "held" or str(standing.lease_id) != lease_id:
+            raise ConsumptionRefused("no_covering_lease")
+        return int(standing.expires_at.timestamp())

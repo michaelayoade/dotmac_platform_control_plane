@@ -41,6 +41,11 @@ from vendor_cp.deploy_agent.feature import feature as deploy_agent_feature
 from vendor_cp.deploy_agent.runtime import (
     install_runtime as install_deploy_agent_runtime,
 )
+from vendor_cp.deploy_target_api.feature import feature as deploy_target_api_feature
+from vendor_cp.deployment.target_api_composition import (
+    TARGET_API_SURFACE,
+    install_target_api_runtime,
+)
 from vendor_cp.deployment_profile import (
     VendorDeploymentProfile,
     admit_surfaces,
@@ -86,6 +91,7 @@ _VENDOR_SURFACE_BINDINGS = (
     provisioning_feature,
     withdrawal_conflicts_feature,
     deploy_agent_feature,
+    deploy_target_api_feature,
 )
 
 
@@ -185,6 +191,11 @@ def build_spec(profile: VendorDeploymentProfile | None = None) -> ProductAssembl
     # ROUTES, because a withheld surface is not a disabled subsystem.
     install_runtime_licence_signers(vendor_settings)
     install_deploy_agent_runtime()
+    # The target-signed API serves only where the profile publishes it (M4 v2).
+    # Missing configuration is its closed state (503 `*_not_configured`), never
+    # a boot failure and never a default.
+    if effective.exposes(TARGET_API_SURFACE):
+        install_target_api_runtime()
 
     return ProductAssemblySpec(
         name=ASSEMBLY_NAME,
