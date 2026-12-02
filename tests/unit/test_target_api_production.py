@@ -1270,3 +1270,81 @@ def test_the_verifier_refuses_every_malformed_input_as_false() -> None:
             **bad,
         }
         assert verifier.verify(**arguments) is False
+
+
+# ── the execution plan digest, in Control's REAL spelling ───────────────────
+
+
+def test_the_digest_is_compared_in_controls_canonical_spelling() -> None:
+    """Control a19 stores `ExecutionPlanDigestV1` as `sha256:<64 lowercase hex>`,
+    exactly as Foundation issued it (a bare or uppercase spelling is refused at
+    propose, never repaired). The real parser decides here too."""
+    from dotmac_deployment_control import ExecutionPlanDigestV1
+
+    real = ExecutionPlanDigestV1.parse("sha256:" + "ab" * 32)
+    text = real.canonical  # what Control stores and what Foundation forwards
+    assert text == "sha256:" + "ab" * 32
+    same = production._same_execution_plan_digest
+    assert same(text, text) is True
+    assert same(text, "sha256:" + "cd" * 32) is False
+    # non-canonical spellings are refused, on either side, never normalised
+    for bad in ("ab" * 32, "sha256:" + "AB" * 32, "sha256:" + "ab" * 31, "", None, 5):
+        assert same(bad, text) is False, bad
+        assert same(text, bad) is False, bad
+
+
+def test_a_real_spelling_consume_passes_and_a_bare_hex_claim_is_refused(
+    db: Session,
+) -> None:
+    assert EXEC_DIGEST.startswith("sha256:")  # Control's spelling, as stored
+    attempt = _seed(db, attempt_id=UUID(DISPATCH))
+    bare = {**CONSUME_BODY, "expected_execution_plan_digest": EXEC_DIGEST[7:]}
+    log: list[str] = []
+    service, _ = _service(FakeOps(attempt, log), FakeLeaseStore(log))
+    result = service.consume(_call(), db, bare)
+    assert (result.status, result.body) == (
+        409,
+        {"error": "execution_plan_digest_mismatch"},
+    )
+    assert "finalize" not in log
+    # the same body in Control's real spelling is admitted (same dispatch: the
+    # refusal above recorded nothing)
+    ok_log: list[str] = []
+    service, _ = _service(FakeOps(attempt, ok_log), FakeLeaseStore(ok_log))
+    assert service.consume(_call(), db, CONSUME_BODY).status == 200
+
+
+@pytest.mark.parametrize("operation", ["deploy", "run_job"])
+def test_the_answers_carry_exactly_the_specified_top_level_keys(
+    db: Session, operation: str
+) -> None:
+    """The shared spec (`target_wire_v1.json`) against the REAL service answers."""
+    import json
+    from pathlib import Path
+
+    wire = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "fixtures/target_api/target_wire_v1.json"
+        ).read_text()
+    )
+    attempt = _seed(db, attempt_id=UUID(DISPATCH), operation=operation)
+    log: list[str] = []
+    service, _ = _service(FakeOps(attempt, log), FakeLeaseStore(log))
+    resolved = service.resolve(_call(), db, RESOLVE_BODY)
+    assert resolved.status == 200
+    expected = set(wire["resolve_answer"]) | (
+        set(wire["run_job_resolve_adds"]) if operation == "run_job" else {"operation"}
+    )
+    assert set(resolved.body) == expected
+    assert resolved.body["operation"] == operation
+    assert set(resolved.body["context"]) == set(wire["context"])  # type: ignore[arg-type]
+    consumed = service.consume(_call(), db, CONSUME_BODY)
+    assert consumed.status == 200
+    adds = set(wire["consume_answer_run_job_adds"]) if operation == "run_job" else set()
+    assert set(consumed.body) == {"committed"} | adds
+    if operation == "run_job":
+        assert type(consumed.body["lease_expires_at"]) is int
+        assert consumed.body["lease_expires_at"] >= 1
+    replay = service.consume(_call(), db, CONSUME_BODY)
+    assert (replay.status, replay.body["error"]) == (409, "already_consumed")

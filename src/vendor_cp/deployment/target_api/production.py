@@ -450,6 +450,26 @@ def _presented(request: Mapping[str, object]) -> Mapping[str, Any]:
     return sent
 
 
+def _same_execution_plan_digest(sent: object, stored: object) -> bool:
+    """Both sightings parsed as Control's `ExecutionPlanDigestV1`, then compared.
+
+    The canonical spelling is `sha256:<64 lowercase hex>`: Control stores exactly
+    the text Foundation issued (a bare-hex value is REFUSED at propose, never
+    repaired; `bare_content_hash` belongs to the Approvals content hash, a
+    different digest). So the claim and the stored value are the same spelling,
+    and a value that does not parse (bare hex, uppercase, short) matches nothing.
+    The comparison is typed, as Control's own is, so there is one definition.
+    """
+    from dotmac_deployment_control import ExecutionPlanDigestV1
+
+    try:
+        return bool(
+            ExecutionPlanDigestV1.parse(sent) == ExecutionPlanDigestV1.parse(stored)
+        )
+    except DeploymentControlError:
+        return False
+
+
 def _check_claims(handle: Any, request: Mapping[str, object]) -> None:
     """The target's copies of what only Control holds must equal Control's own."""
     stored = (
@@ -462,8 +482,9 @@ def _check_claims(handle: Any, request: Mapping[str, object]) -> None:
             raise ConsumptionRefused("bad_request", 400)
         if sent.encode("utf-8") != expected:
             raise ConsumptionRefused("material_mismatch")
-    if request.get("expected_execution_plan_digest") != (
-        handle.stored.plan.execution_plan_digest
+    if not _same_execution_plan_digest(
+        request.get("expected_execution_plan_digest"),
+        handle.stored.plan.execution_plan_digest,
     ):
         raise ConsumptionRefused("execution_plan_digest_mismatch")
     if request.get("control_consumption_ref") != (
