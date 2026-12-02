@@ -60,15 +60,32 @@ def test_the_server_pins_the_specified_request_key_sets() -> None:
     assert production._PRESENTED_KEYS == set(WIRE["presented"])
 
 
+def _first_method(cls: str, *names: str) -> ast.AST:
+    for name in names:
+        try:
+            return _method(cls, name)
+        except AssertionError:
+            continue
+    raise AssertionError(f"{cls}.{names}")
+
+
 def test_the_bindings_build_exactly_the_specified_request_bodies() -> None:
-    assert _dict_keys(
-        _method("TargetRuntime", "resolve"), containing="presentation"
-    ) == set(WIRE["resolve_request"])
-    consume = _method("TargetAuthorityProvider", "consume_dispatch")
-    assert _dict_keys(consume, containing="resolution_id") == set(
-        WIRE["consume_request"]
+    # `resolve` was renamed `resolve_with_answer` when run_job landed (D, 5693c7c)
+    resolve = _first_method("TargetRuntime", "resolve_with_answer", "resolve")
+    assert _dict_keys(resolve, containing="presentation") == set(
+        WIRE["resolve_request"]
     )
-    assert _dict_keys(consume, containing="candidate") == set(WIRE["presented"])
+    # deploy AND run_job post the same body
+    for name in ("consume_dispatch", "consume_run_job"):
+        try:
+            consume = _method("TargetAuthorityProvider", name)
+        except AssertionError:
+            assert name == "consume_run_job", "consume_dispatch must exist"
+            continue  # run_job bindings not in this tree yet
+        assert _dict_keys(consume, containing="resolution_id") == set(
+            WIRE["consume_request"]
+        ), name
+        assert _dict_keys(consume, containing="candidate") == set(WIRE["presented"])
 
 
 def test_the_bindings_accept_exactly_the_specified_answer() -> None:
