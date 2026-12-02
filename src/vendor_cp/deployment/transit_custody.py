@@ -58,6 +58,13 @@ from vendor_cp.deployment.verification_identities import (
 )
 
 __all__ = [
+    "EVIDENCE_POLICY_NAME",
+    "EVIDENCE_ROLE_NAME",
+    "EvidenceTransitConfig",
+    "build_evidence_signer",
+    "load_evidence_config",
+    "render_evidence_policy",
+    "render_evidence_token_role",
     "POP_PREFIX",
     "SIGNATURE_PREFIX",
     "TransitClient",
@@ -263,12 +270,15 @@ class TransitClient:
     def __repr__(self) -> str:
         return "TransitClient(<redacted>)"
 
+    def _allowed_keys(self) -> tuple[str, ...]:
+        return (self._config.authorization_key, self._config.dispatch_key)
+
     def sign(self, key_name: str, message: bytes) -> bytes:
         if self._signs >= MAX_SIGNS:
             raise _refuse("the single-issuance token has no signs left")
         self._signs += 1
-        if key_name not in (self._config.authorization_key, self._config.dispatch_key):
-            raise _refuse("the key is not one of the two configured keys")
+        if key_name not in self._allowed_keys():
+            raise _refuse("the key is not one of the configured keys")
         body = json.dumps(
             {
                 "input": base64.b64encode(message).decode("ascii"),
@@ -756,3 +766,106 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(main())
+
+
+# ── release-evidence custody (R3 H3) ────────────────────────────────────────
+#
+# `platform_release_evidence` is a THIRD, separately policied, non-exportable
+# transit ed25519 key (minted in the Q-W6 ceremony), never a KV secret read onto
+# an operator's machine. Its token role and policy name only that key's sign path,
+# and the authorization/dispatch policy above names only theirs, so neither
+# token can sign on the other's key. The key itself is not built here: until the
+# ceremony has minted it and a config names it, `release sign-evidence` refuses.
+
+_EVIDENCE_PURPOSE: Final = "platform_release_evidence"
+EVIDENCE_POLICY_NAME: Final = "cp-release-evidence-sign"
+EVIDENCE_ROLE_NAME: Final = "cp-release-evidence-sign"
+_EVIDENCE_FIELDS: Final = frozenset(
+    {"mount", "release_evidence_key", "key_version", "identity", "socket"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceTransitConfig:
+    mount: str
+    release_evidence_key: str
+    key_version: int
+    identity: str
+    socket: str
+
+
+def load_evidence_config(path: str) -> EvidenceTransitConfig:
+    """The closed release-evidence custody document, or a typed refusal."""
+    try:
+        document = strict_json(open(path, "rb").read(4097))
+    except Exception:
+        raise _refuse(
+            "the release-evidence custody configuration cannot be read"
+        ) from None
+    if not isinstance(document, dict) or set(document) != _EVIDENCE_FIELDS:
+        raise _refuse(
+            "the release-evidence custody configuration is not the closed contract"
+        )
+    for field in ("mount", "release_evidence_key"):
+        value = document[field]
+        if not isinstance(value, str) or not _NAME.fullmatch(value):
+            raise _refuse(
+                f"the release-evidence configuration {field} is not a plain name"
+            )
+        if "licen" in value or value.startswith("secret"):
+            raise _refuse(
+                "the release-evidence configuration names a forbidden key or mount"
+            )
+    for field in ("identity", "socket"):
+        value = document[field]
+        if not isinstance(value, str) or not value.startswith("/") or "\x00" in value:
+            raise _refuse(
+                f"the release-evidence configuration {field} is not an absolute path"
+            )
+    if document["key_version"] != 1 or type(document["key_version"]) is not int:
+        raise _refuse("the release-evidence configuration must pin key_version 1")
+    return EvidenceTransitConfig(**{k: document[k] for k in _EVIDENCE_FIELDS})
+
+
+class EvidenceTransitClient(TransitClient):
+    """One signature, on the release-evidence key only."""
+
+    def _allowed_keys(self) -> tuple[str, ...]:
+        return (self._config.release_evidence_key,)  # type: ignore[attr-defined]
+
+    def sign(self, key_name: str, message: bytes) -> bytes:
+        if self._signs >= 1:
+            raise _refuse("the release-evidence token has no signs left")
+        return super().sign(key_name, message)
+
+
+def build_evidence_signer(
+    config: EvidenceTransitConfig, token: bytes, *, owner_uid: int = 0
+) -> tuple[PinnedVerificationIdentity, Callable[[bytes], bytes]]:
+    """The pinned PUBLIC identity and a sign callable over transit. Contacts nothing."""
+    identity = PinnedVerificationIdentity.read(
+        config.identity,
+        purpose=_EVIDENCE_PURPOSE,
+        what="release-evidence verification identity (custody config)",
+        owner_uid=owner_uid,
+    )
+    client = EvidenceTransitClient(config, token)  # type: ignore[arg-type]
+    return identity, lambda message: client.sign(config.release_evidence_key, message)
+
+
+def render_evidence_policy(config: EvidenceTransitConfig) -> str:
+    """Sign on exactly one key; `input` and `key_version` only."""
+    return (
+        f'path "{config.mount}/sign/{config.release_evidence_key}" {{\n'
+        '  capabilities       = ["update"]\n'
+        '  required_parameters = ["input", "key_version"]\n'
+        '  allowed_parameters = { "input" = [], "key_version" = [1] }\n'
+        "}\n"
+    )
+
+
+def render_evidence_token_role(bound_cidr: str) -> dict[str, Any]:
+    """Its own role: one use, the same bounds as the others."""
+    role = render_token_role(EVIDENCE_POLICY_NAME, bound_cidr)
+    role["token_num_uses"] = 1
+    return role

@@ -293,15 +293,16 @@ def build_parser() -> _Parser:
         "check a CI run through a pinned gh, then sign its release evidence",
     )
     for flag in (
-        "--repository",
-        "--workflow-path",
-        "--source-revision",
+        "--product-code",
+        "--product-version",
         "--run-id",
         "--gh-path",
         "--gh-sha256",
         "--out-dir",
     ):
         sign_evidence.add_argument(flag, required=True)
+    sign_evidence.add_argument("--custody", choices=("transit",))
+    sign_evidence.add_argument("--custody-config")
     sign_evidence.set_defaults(handler=commands.release_sign_evidence)
 
     verify_held = _command(

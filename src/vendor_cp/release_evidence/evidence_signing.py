@@ -15,12 +15,13 @@ The per-release attended act. Two steps, in this order, and neither is optional:
    callable. This module never sees a key. With no custody installed it refuses
    (`custody_not_configured`) before `gh` is run.
 
-OPEN (architect/Michael): the `platform_release_evidence` private half is, per
-the signing-identity dossier, an OpenBao KV pointer, whereas CP's only custody
-adapter (`transit_custody`) is closed to the authorization and dispatch transit
-keys. No concrete custody exists for this key, and building one is a custody
-decision, so none is built here: `install_evidence_custody` is the seam and the
-CLI verb refuses until it is installed.
+Custody (Michael, R3 H3): the `platform_release_evidence` key is a dedicated,
+non-exportable TRANSIT key with its own policy and one-use token role
+(`transit_custody.build_evidence_signer`), never a KV secret read onto a machine.
+The key is created in the Q-W6 ceremony and is not built here: until a custody
+config names it, `release sign-evidence` refuses `custody_not_configured`. The
+repository, workflow and source revision are derived from the catalogue's record
+of the release (`registered_expectation`), never typed.
 
 The frozen `deploy_agent/candidates.py` is not edited; its `gh` pattern is
 generalised here.
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -44,7 +46,20 @@ from vendor_cp.deployment.target_refusals import (
     TargetRefusal,
 )
 
+#: The build-once image workflow every product repository carries (AB-6 design 3.2:
+#: "the workflow path is ERP v2's `image.yml`"). A constant, never typed.
+IMAGE_WORKFLOW_PATH: Final = ".github/workflows/image.yml"
+#: The identity label of the release-evidence key (dossier row 4). The key itself
+#: is a dedicated transit key (R3 H3); this string is a name, not a place to read.
+EVIDENCE_POINTER: Final = "secret/dotmac/platform-cp/release-evidence-signing/primary"
+_GHCR: Final = re.compile(
+    r"ghcr\.io/(?P<repo>[a-z0-9][a-z0-9._-]{0,99}/[a-z0-9][a-z0-9._-]{0,99})@sha256:[0-9a-f]{64}"
+)
+
 __all__ = [
+    "EVIDENCE_POINTER",
+    "IMAGE_WORKFLOW_PATH",
+    "registered_expectation",
     "EvidenceCustody",
     "GhRunRefused",
     "PinnedGh",
@@ -158,6 +173,48 @@ def check_run(gh: PinnedGh, expected: RunExpectation) -> dict[str, str]:
         "workflow": expected.workflow_path,
         "conclusion": "success",
     }
+
+
+def registered_expectation(
+    db: Any, *, product_code: str, product_version: str, run_id: str
+) -> RunExpectation:
+    """The run this RELEASE may be evidenced by, from the catalogue (R3 M2).
+
+    The repository comes from the catalogued container image's own reference
+    (`ghcr.io/<owner>/<repo>@sha256:...`), the source revision from the
+    catalogued artifact, and the workflow is the fixed image workflow. Nothing
+    here is typed by the operator, so the evidence key cannot be pointed at
+    another repository's green run. Exactly one container image must exist for
+    the release; a reference that is not ghcr.io, or an artifact with no source
+    revision, refuses.
+    """
+    from dotmac_release_catalog import ArtifactKind, ReleaseArtifact
+    from sqlalchemy import select
+
+    rows = list(
+        db.scalars(
+            select(ReleaseArtifact).where(
+                ReleaseArtifact.product_code == product_code,
+                ReleaseArtifact.version == product_version,
+                ReleaseArtifact.artifact_kind == ArtifactKind.CONTAINER_IMAGE.value,
+            )
+        )
+    )
+    if len(rows) != 1:
+        raise GhRunRefused("release-not-exactly-one-image")
+    artifact = rows[0]
+    match = _GHCR.fullmatch(str(artifact.artifact_ref))
+    if match is None:
+        raise GhRunRefused("release-image-not-ghcr")
+    revision = artifact.source_revision
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise GhRunRefused("release-has-no-source-revision")
+    return RunExpectation(
+        repository=match.group("repo"),
+        workflow_path=IMAGE_WORKFLOW_PATH,
+        source_revision=revision,
+        run_id=run_id,
+    )
 
 
 @dataclass(frozen=True, slots=True)

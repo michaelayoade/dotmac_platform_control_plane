@@ -488,42 +488,54 @@ def release_record_deploy_unit(args: argparse.Namespace) -> Result:
 def release_sign_evidence(args: argparse.Namespace) -> Result:
     """Sign release evidence for one checked CI run (attended, per release).
 
-    Refuses `custody_not_configured` until a release-evidence custody exists,
-    before `gh` is run. Prints the evidence file name and its sha256 only.
+    The repository, workflow and source revision come from the catalogue's own
+    record of the release, never from flags. Signing is through a dedicated
+    transit key (token on stdin); with no `--custody transit --custody-config`
+    the verb refuses `custody_not_configured` before the database or `gh` is
+    touched. Prints the evidence file name and its sha256 only.
     """
     import hashlib
+    import os
+    import sys
+    from pathlib import Path
 
+    from vendor_cp.deployment.dispatch_issuer import open_evidence_signer
+    from vendor_cp.deployment.evidence_producer import EvidenceRefused
+    from vendor_cp.deployment.signers import ReleaseEvidenceSignerPointer
+    from vendor_cp.deployment.target_refusals import FoundationBindingsUnavailable
     from vendor_cp.release_evidence import evidence_signing as ev
 
+    if args.custody != "transit" or not args.custody_config:
+        raise refuse(
+            "config.missing",
+            "custody_not_configured: --custody transit and --custody-config are "
+            "required (the token is piped on stdin)",
+        )
     try:
-        envelope = ev.sign_checked_run(
-            ev.PinnedGh(args.gh_path, args.gh_sha256),
-            ev.RunExpectation(
-                repository=args.repository,
-                workflow_path=args.workflow_path,
-                source_revision=args.source_revision,
+        identity, sign = open_evidence_signer(args.custody_config, sys.stdin.buffer)
+        custody = ev.EvidenceCustody(
+            ReleaseEvidenceSignerPointer(ev.EVIDENCE_POINTER, identity.key_id), sign
+        )
+        with platform_db() as db:
+            expected = ev.registered_expectation(
+                db,
+                product_code=args.product_code,
+                product_version=args.product_version,
                 run_id=args.run_id,
-            ),
+            )
+        envelope = ev.sign_checked_run(
+            ev.PinnedGh(args.gh_path, args.gh_sha256), expected, custody=custody
         )
     except ev.GhRunRefused as error:
         raise refuse("owner.plan_refused", f"refused: {error.code}") from None
-    except Exception as error:  # noqa: BLE001
-        from vendor_cp.deployment.evidence_producer import EvidenceRefused
-        from vendor_cp.deployment.target_refusals import FoundationBindingsUnavailable
-
-        if isinstance(error, FoundationBindingsUnavailable):
-            raise refuse("config.missing", f"{error.code}: {error}") from None
-        if isinstance(error, EvidenceRefused):
-            raise refuse("owner.plan_refused", f"refused: {error.refusal}") from None
-        raise
+    except FoundationBindingsUnavailable as error:
+        raise refuse("config.invalid", f"{error.code}: {error}") from None
+    except EvidenceRefused as error:
+        raise refuse("owner.plan_refused", f"refused: {error.refusal}") from None
     raw = json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()
-    import os
-    from pathlib import Path
-
-    directory = Path(args.out_dir)
-    name = f"release-evidence-{args.source_revision}.json"
+    name = f"release-evidence-{expected.source_revision}.json"
     fd = os.open(
-        directory / name,
+        Path(args.out_dir) / name,
         os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
         0o600,
     )
@@ -534,7 +546,7 @@ def release_sign_evidence(args: argparse.Namespace) -> Result:
         references={
             "evidence_file": name,
             "sha256": hashlib.sha256(raw).hexdigest(),
-            "revision": args.source_revision,
+            "revision": expected.source_revision,
         },
     )
 
