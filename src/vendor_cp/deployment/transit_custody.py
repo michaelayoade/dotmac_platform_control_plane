@@ -47,7 +47,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, BinaryIO, Final
 
-from vendor_cp.deployment.materials_producer import Custody
+from vendor_cp.deployment.dispatch_issuer import Custody
 from vendor_cp.deployment.target_refusals import (
     FoundationBindingsUnavailable,
     TargetRefusal,
