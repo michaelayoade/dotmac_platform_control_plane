@@ -7,7 +7,7 @@ of that join and the execution facts a CP `resolve` serves. It is vendored here
 byte-identical under `tests/fixtures/target_api/` and pinned by sha256 below.
 
 **Status.** Control a19 is declared and unpublished; the bytes vendored here are
-Control PR #78 at head `b821bfb1` (sha256 `7a69eb07`, unpadded base64url
+Control a19 main `adc09cbb` (sha256 `5b68abdf`, unpadded base64url
 signatures, the full `/2` join, the denylist spellings), which supersedes the
 earlier `ecff693f` bytes. If Control re-signs again this fixture and
 `PINNED_V3_SHA256` are replaced TOGETHER (a mismatch fails the first test below,
@@ -56,7 +56,7 @@ from vendor_cp.deployment.target_api.consumption import (
 )
 
 V3_FILE = VECTOR_FILE.with_name("target_api_v3.json")
-PINNED_V3_SHA256 = "7a69eb07227f1e8165997662f1375a50303c7e658d6a87fb36f315c65d80c3f7"
+PINNED_V3_SHA256 = "5b68abdf2969c9f9d4d72059c9db039188d986463dfa6edbeb8ddab0c17e3196"
 GATE_REASON = (
     "Control a19 (target_api_v3) is not installed: the a19 pin has not landed "
     "(plan B3); the vendored v3 vectors are not final"

@@ -4,7 +4,8 @@ Control's own functions, with the refusal codes asserted, plus the join terms.
 GATED on the installed Control carrying `target_api_v3` (a19). While a18 is
 pinned this skips WITH its reason and is not a pass; under a19 it runs. To run it
 before the pin lands, put an a19 `src/` first on `PYTHONPATH`. The fixture is the
-canonical one (`tests/fixtures/target_api/target_api_v3.json`, sha256 7a69eb07).
+canonical one (`tests/fixtures/target_api/target_api_v3.json`), sha256 5b68abdf,
+Control a19 main adc09cbb.
 
 The vector identities are published test keys, which CP refuses as pinned
 identities. To replay the public vectors the test builds the identity objects
@@ -195,3 +196,47 @@ def test_every_materials_refusal_code_replays() -> None:
         assert caught.value.code == case["code"], case["reason"]
         codes.add(case["code"])
     assert set(v3.REFUSAL_CODES) <= codes
+
+
+def _run_check(inputs: dict[str, Any]) -> Any:
+    from dotmac_deployment_control import target_api as api
+
+    return api.check_request(
+        method=inputs["method"],
+        raw_path=inputs["raw_path"],
+        query_string=inputs["query_string"],
+        headers=(
+            [tuple(pair) for pair in inputs["headers_pairs"]]
+            if inputs.get("headers_pairs") is not None
+            else inputs["headers"]
+        ),
+        body=inputs["body_utf8"].encode(),
+        store_now=inputs["store_now"],
+        credential_target_ref=inputs["credential_target_ref"],
+        looked_up_credential_id=inputs["looked_up_credential_id"],
+    )
+
+
+def test_every_lease_request_vector_replays_and_renew_is_admitted() -> None:
+    from dotmac_deployment_control import target_api as api
+
+    lease = _V["lease_requests"]
+    assert ["POST", "lease/renew", "agent"] in lease["routes"]
+    assert {case["route"] for case in lease["ok"]} == {
+        "lease/acquire",
+        "lease/covers",
+        "lease/renew",
+        "lease/release",
+        "lease/standing",
+    }
+    for case in lease["ok"]:
+        found = _run_check(case["inputs"])
+        assert found.route == case["route"]
+        assert found.nonce_ledger_key == case["coordinates"]["nonce_ledger_key"]
+        assert (
+            found.signed_message.decode() == case["coordinates"]["signed_message_utf8"]
+        )
+    for case in lease["refused"]:
+        with pytest.raises(api.TargetApiError) as caught:
+            _run_check(case["inputs"])
+        assert caught.value.code == case["code"], case["name"]

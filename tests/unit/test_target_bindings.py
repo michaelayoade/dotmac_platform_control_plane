@@ -1034,7 +1034,7 @@ V3_FILE = (
     / "target_api"
     / "target_api_v3.json"
 )
-PINNED_V3_SHA256 = "7a69eb07227f1e8165997662f1375a50303c7e658d6a87fb36f315c65d80c3f7"
+PINNED_V3_SHA256 = "5b68abdf2969c9f9d4d72059c9db039188d986463dfa6edbeb8ddab0c17e3196"
 
 
 def _a19() -> Any:
