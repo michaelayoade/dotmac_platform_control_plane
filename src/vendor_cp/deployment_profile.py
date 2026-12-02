@@ -168,6 +168,13 @@ PRODUCTION_COMPOSED_V1: Final[str] = "production-composed-v1"
 #: surface, platform-admin session only. Opt-in and DECLARED, NOT ADOPTED: no
 #: deploy script, candidate input or acceptance step names it.
 PRODUCTION_DEPLOY_CONTROL_V1: Final[str] = "production-deploy-control-v1"
+#: M4 v2: the M4 profile plus the target-signed API (`deploy_target_api`), the one
+#: router a target authenticates to with its own signed request. It is a SEPARATE
+#: profile so that v1 keeps publishing exactly what it was declared to publish;
+#: every other profile withholds the surface, so the router is mounted nowhere else.
+PRODUCTION_DEPLOY_CONTROL_V2: Final[str] = "production-deploy-control-v2"
+#: The target-signed API surface (`vendor_cp.deploy_target_api`).
+DEPLOY_TARGET_API_SURFACE: Final[str] = "deploy_target_api"
 
 #: The route fields a manifest can carry, and — for the kernel this assembly
 #: composes — the complete set of places a mounted route can come from. See the
@@ -371,7 +378,9 @@ PROFILES: Final[tuple[VendorDeploymentProfile, ...]] = (
     VendorDeploymentProfile(
         code=FULL,
         version="7",
-        withheld_surfaces=frozenset(),
+        # The target-signed API is withheld even here: it answers only where a
+        # profile that DECLARES it (M4 v2) is run with its keys, never by default.
+        withheld_surfaces=frozenset({DEPLOY_TARGET_API_SURFACE}),
         surface_inventory=(
             "accounts",
             "allocations",
@@ -405,6 +414,7 @@ PROFILES: Final[tuple[VendorDeploymentProfile, ...]] = (
         version="6",
         withheld_surfaces=frozenset(
             {
+                DEPLOY_TARGET_API_SURFACE,
                 "deployment_control",
                 "deploy_agent",
                 "licence_delivery",
@@ -449,7 +459,13 @@ PROFILES: Final[tuple[VendorDeploymentProfile, ...]] = (
         code=PRODUCTION_KEYLESS_V1,
         version="1",
         withheld_surfaces=frozenset(
-            {"deployment_control", "licence_delivery", "offers", "provisioning"}
+            {
+                DEPLOY_TARGET_API_SURFACE,
+                "deployment_control",
+                "licence_delivery",
+                "offers",
+                "provisioning",
+            }
         ),
         surface_inventory=(
             "accounts",
@@ -477,7 +493,13 @@ PROFILES: Final[tuple[VendorDeploymentProfile, ...]] = (
         code=PRODUCTION_DEPLOY_CONTROL_V1,
         version="1",
         withheld_surfaces=frozenset(
-            {"deploy_agent", "licence_delivery", "offers", "provisioning"}
+            {
+                DEPLOY_TARGET_API_SURFACE,
+                "deploy_agent",
+                "licence_delivery",
+                "offers",
+                "provisioning",
+            }
         ),
         surface_inventory=(
             "accounts",
@@ -506,10 +528,48 @@ PROFILES: Final[tuple[VendorDeploymentProfile, ...]] = (
         ),
     ),
     VendorDeploymentProfile(
+        code=PRODUCTION_DEPLOY_CONTROL_V2,
+        version="1",
+        withheld_surfaces=frozenset(
+            {"deploy_agent", "licence_delivery", "offers", "provisioning"}
+        ),
+        surface_inventory=(
+            "accounts",
+            "allocations",
+            "console",
+            "contracts",
+            "deploy_target_api",
+            "deployment_control",
+            "readiness",
+            "vendor_approvals",
+            "withdrawal_conflicts",
+        ),
+        laboratory=False,
+        production_accepted=True,
+        rationale=(
+            "The M4 profile with the target-signed API (build-once generic deploy, "
+            "P-CP1, AB12-S): production-deploy-control-v1 plus `deploy_target_api`, "
+            "the ONE router under /platform/deploy/target/v1 that the deploy agent "
+            "and the CP bindings on a target call. It is not a platform-admin "
+            "route: every request carries an enrolled target credential's "
+            "Ed25519 signature over its method, path, body, target and nonce, "
+            "every response is signed under the distinct CP response key, and "
+            "nothing in it is reachable by a session or a bearer token. Without "
+            "its response key, verification identities, lease role or Control a19 "
+            "each part answers a closed 503 `*_not_configured` and does nothing. "
+            "The frozen deploy-agent API, licence delivery, offers and the "
+            "provisioning laboratory stay withheld. Version 1 declares the surface "
+            "decision only: no deploy script, candidate input or acceptance step "
+            "names it, and adoption is its own governed act after the post-step-9 "
+            "image is deployed."
+        ),
+    ),
+    VendorDeploymentProfile(
         code=PRODUCTION_COMPOSED_V1,
         version="5",
         withheld_surfaces=frozenset(
             {
+                DEPLOY_TARGET_API_SURFACE,
                 "accounts",
                 "contracts",
                 "deployment_control",
@@ -713,8 +773,11 @@ __all__ = [
     "FAKE_PROVIDER_MODE",
     "FULL",
     "NEVER_WITHHELD_SURFACES",
+    "DEPLOY_TARGET_API_SURFACE",
     "PRODUCTION_BOOTSTRAP",
     "PRODUCTION_COMPOSED_V1",
+    "PRODUCTION_DEPLOY_CONTROL_V1",
+    "PRODUCTION_DEPLOY_CONTROL_V2",
     "PRODUCTION_KEYLESS_V1",
     "PRODUCTION_ENVIRONMENT",
     "PROFILES",

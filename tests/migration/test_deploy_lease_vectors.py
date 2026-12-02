@@ -30,6 +30,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from sqlalchemy.orm import Session
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "unit"))
+from dotmac_deployment_control import target_api as c
 from target_api_support import (  # noqa: E402
     BASE,
     TARGET,
@@ -50,7 +51,6 @@ from vendor_cp.deployment.deploy_lease_handlers import (
     LeasePlan,
 )
 from vendor_cp.deployment.lease_store import REFUSAL_CODES
-from vendor_cp.deployment.target_api import contract as c
 
 
 def _load_deploy_helpers() -> Any:

@@ -19,8 +19,7 @@ from typing import Final, Protocol
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-
-from vendor_cp.deployment.target_api import contract as c
+from dotmac_deployment_control import target_api as c
 
 __all__ = [
     "RESPONSE_KEY_FILE_ENV",

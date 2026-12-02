@@ -44,6 +44,10 @@
       "source": "assembly"
     },
     {
+      "code": "deploy_target_api",
+      "source": "assembly"
+    },
+    {
       "code": "deployment_control",
       "contract_version": 2,
       "distribution": "dotmac-deployment-control",

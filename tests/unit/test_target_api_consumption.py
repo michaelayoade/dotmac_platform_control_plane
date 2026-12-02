@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from dotmac_deployment_control import target_api as c
 from dotmac_kernel.testing import create_test_engine, isolated_session
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
@@ -37,7 +38,6 @@ from target_api_support import (
     vectors,
 )
 
-from vendor_cp.deployment.target_api import contract as c
 from vendor_cp.deployment.target_api.client import (
     AlreadyConsumedError,
     ConsumptionClientError,

@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from dotmac_deployment_control import target_api as c
 from target_api_support import (
     BASE,
     STORE_NOW,
@@ -31,7 +32,6 @@ from target_api_support import (
     send,
 )
 
-from vendor_cp.deployment.target_api import contract as c
 from vendor_cp.deployment.target_api.auth import SlidingWindowRateLimiter
 from vendor_cp.deployment.target_api.response_signing import (
     RESPONSE_KEY_FILE_ENV,

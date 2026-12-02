@@ -28,11 +28,21 @@ from vendor_cp.deployment.target_api.consumption import (
 from vendor_cp.deployment.target_api.credentials import ControlObservationSink
 from vendor_cp.deployment.target_api.handlers import TargetHandlers
 from vendor_cp.deployment.target_api.response_signing import load_response_signer
-from vendor_cp.deployment.target_api.router import TargetApiRuntime, build_router
+from vendor_cp.deployment.target_api.router import (
+    TargetApiNotConfigured,
+    TargetApiRuntime,
+    build_router,
+)
 
-__all__ = ["install_runtime", "router", "runtime"]
+__all__ = [
+    "install_not_configured",
+    "install_runtime",
+    "router",
+    "runtime",
+    "set_runtime",
+]
 
-_runtime: TargetApiRuntime | None = None
+_runtime: TargetApiRuntime | TargetApiNotConfigured | None = None
 
 
 def install_runtime(
@@ -73,11 +83,32 @@ def install_runtime(
     return _runtime
 
 
-def runtime() -> TargetApiRuntime:
-    if _runtime is None:
-        raise RuntimeError("the target API runtime is not installed")
+def set_runtime(value: TargetApiRuntime) -> TargetApiRuntime:
+    """Install an already-composed runtime (`target_api_composition`)."""
+    global _runtime
+    _runtime = value
+    return value
+
+
+def install_not_configured(code: str) -> TargetApiNotConfigured:
+    """Install the closed state: every request answers an unsigned 503 `code`."""
+    global _runtime
+    _runtime = TargetApiNotConfigured(code)
     return _runtime
 
 
-#: The router, bound to the installed runtime. Not part of any profile yet.
+def runtime() -> TargetApiRuntime | TargetApiNotConfigured:
+    """The installed runtime; never an exception.
+
+    A process that mounted the router but never installed a runtime (or lost its
+    response key) answers `503 target_api_not_installed`, unsigned, rather than
+    raising a 500 from inside the router.
+    """
+    if _runtime is None:
+        return TargetApiNotConfigured("target_api_not_installed")
+    return _runtime
+
+
+#: The router, bound to the installed runtime. Mounted only by the surface
+#: `deploy_target_api`, which only the M4 v2 profile publishes.
 router = build_router(runtime)

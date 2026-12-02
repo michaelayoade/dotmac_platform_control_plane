@@ -5,7 +5,10 @@ bindings running on a target. The server is written over an abstract
 authenticated principal (`auth.TargetPrincipal`), so a later launcher client
 only needs a principal to be enrolled, not a new endpoint.
 
-This package is NOT composed into any deployment profile by lane 5b: the M4
-profile that mounts it is lane 5a's. Nothing here is reachable from a running
-assembly until then.
+`production.py` fills the ports over Deployment Control's stored rows and public
+functions (AB12-S); `vendor_cp.deployment.target_api_composition` decides at
+startup which parts can honestly serve and composes only those, the rest being a
+closed `503 *_not_configured`. The router is mounted by ONE surface,
+`vendor_cp.deploy_target_api`, which only the M4 v2 profile publishes; every other
+profile withholds it.
 """

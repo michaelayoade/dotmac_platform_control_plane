@@ -11,8 +11,9 @@ routes and delegates every other route to the handlers it wraps (5b's
     GET  lease/standing                                    -> {"standing"}
 
 (architect ruling Q-c/4; Control's `target_api_v2` is the authority once it lands.
-`lease/renew` is not a route of the pinned v1 mirror in `target_api.contract`, so it
-becomes reachable through the router when the v2 mirror is vendored.)
+`lease/renew` is a `target_api_v2` route, not one of v1's `target_api.ENDPOINTS` that
+the router's `check_request` admits, so it stays unreachable through the router until
+Control's request check admits the v2 table; the handler below is ready for it.)
 
 Covers-in-consume is NOT a route here: 5b's consume calls
 `ConsumptionBackend.covers_lease` at step 4 of the atomic consume, and
@@ -87,7 +88,7 @@ _LEASE_ROUTES: Final = frozenset(
         "lease/standing",
     }
 )
-#: The contract's dispatch id grammar (`target_api.contract`): the lease's run.
+#: The contract's dispatch id grammar (Control `target_api`): the lease's run.
 _DISPATCH_ID: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _UUID: Final = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
