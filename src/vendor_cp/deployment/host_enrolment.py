@@ -17,11 +17,17 @@ Every function is an adapter over Control: it decides nothing about trust, and
 writes `mod_deploy` only through Control's own commands. It reads, prints and
 stores no private key, token or DSN; results are ids, key ids and fingerprints.
 
-The proof of possession for K-att uses the Gate-2 PoP message and the same transit
-read-back rules as `lane3_e10`, restated here because `lane3_e10` (which holds
-`revoke_root`) may be imported by operator commands only (hard-deletion ratchet);
-a test pins equality with it. Whether a persistent key should have its own PoP
-domain string is an open question for the architect.
+The proof of possession for K-att has its OWN domain (`dotmac.cp.host-attester-pop.v1`,
+R3 M7), never the Gate-2 incarnation prefix, and binds the host id, the key's
+fingerprint, the requested `not_after` and a CP-issued, single-use, expiring
+challenge (`ChallengeStore`). The transit read-back rules are those of
+`lane3_e10`, restated here because `lane3_e10` (which holds `revoke_root`) may be
+imported by operator commands only (hard-deletion ratchet).
+
+A persistent host also needs its keys ACTIVE (R3 H1): the presentation key and the
+target-API (execution-observation) credential are enrolled PENDING, then activated
+after a CP-issued Kernel possession challenge is answered. Control's own
+`enrol_credential` / `activate_credential` do the writes.
 
 This module is deliberately NOT `host_admission_adapter`, which is a
 boundary-tested leaf (stdlib and SQLAlchemy only).
@@ -42,10 +48,18 @@ from uuid import UUID
 __all__ = [
     "HostEnrolmentRefused",
     "NOT_AFTER_CAP",
+    "ChallengeStore",
+    "activate_credential_by_possession",
+    "activate_presentation_key",
+    "activate_target_credential",
+    "issue_presentation_challenge",
+    "issue_target_challenge",
     "bind_host",
     "enrol_host_attester",
     "enrol_presentation_key",
-    "new_attester_challenge",
+    "enrol_target_credential",
+    "issue_attester_challenge",
+    "issue_possession_challenge",
     "set_admission_policy",
 ]
 
@@ -57,7 +71,9 @@ _POINTER: Final = re.compile(
 )
 ATTESTER_DOMAIN: Final = "host_attester"
 INSTALLED_PURPOSE: Final = "dotmac.foundation.installed-host.v2"
-INCARNATION_POP_PREFIX: Final = b"dotmac.lane3.incarnation-pop.v1\x00"
+#: Its own domain, NOT the Gate-2 incarnation prefix and never JSON.
+HOST_ATTESTER_POP_PREFIX: Final = b"dotmac.cp.host-attester-pop.v1\x00"
+CHALLENGE_TTL: Final = timedelta(minutes=10)
 NONCE_BYTES: Final = 32
 _HOST: Final = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 _TOKEN: Final = re.compile(r"[\x21-\x7e]{1,120}")
@@ -74,7 +90,7 @@ _REQUEST_KEYS: Final = frozenset(
         "host_id",
         "transit_key",
         "pop_signature",
-        "nonce",
+        "challenge_id",
         "pointer",
         "issuer",
         "attestation_key_id",
@@ -99,15 +115,118 @@ def fingerprint_of(raw: bytes) -> str:
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def pop_message(host_id: str, nonce: bytes) -> bytes:
-    """The Gate-2 incarnation PoP message, byte for byte (domain-separated, not
-    JSON). A test pins equality with `lane3_e10.incarnation_pop_message`."""
-    return INCARNATION_POP_PREFIX + host_id.encode("ascii") + b"\x00" + nonce
+def pop_message(
+    host_id: str, key_fingerprint: str, not_after: str, nonce: bytes
+) -> bytes:
+    """What the host key signs: domain, host, the key's own fingerprint, the
+    requested expiry (exactly as submitted) and the CP-issued nonce."""
+    return b"\x00".join(
+        (
+            HOST_ATTESTER_POP_PREFIX.rstrip(b"\x00"),
+            host_id.encode("ascii"),
+            key_fingerprint.encode("ascii"),
+            not_after.encode("ascii"),
+            nonce,
+        )
+    )
 
 
-def new_attester_challenge() -> str:
-    """A fresh 32-byte nonce for the K-att proof of possession (not persisted)."""
-    return _b64url(os.urandom(NONCE_BYTES))
+_STORE_ID: Final = re.compile(r"[0-9a-f]{32}")
+
+
+class ChallengeStore:
+    """CP-side, single-use, expiring challenges as owner-only files.
+
+    No database and no key: the operator command that issues a challenge and the
+    one that consumes it run on the CP host as the same user. `take` renames the
+    file before judging it, so a challenge is spent even when the answer is wrong
+    (a wrong answer needs a fresh challenge) and can never be replayed.
+    """
+
+    def __init__(self, directory: str | os.PathLike[str]) -> None:
+        import stat
+
+        self._dir = os.fspath(directory)
+        try:
+            info = os.lstat(self._dir)
+        except OSError:
+            raise HostEnrolmentRefused("challenge-dir-missing") from None
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO)
+        ):
+            raise HostEnrolmentRefused("challenge-dir-unsafe")
+
+    def _path(self, kind: str, challenge_id: str) -> str:
+        if not _STORE_ID.fullmatch(challenge_id):
+            raise HostEnrolmentRefused("challenge-id-invalid")
+        return os.path.join(self._dir, f"{kind}-{challenge_id}.json")
+
+    def issue(
+        self, kind: str, document: Mapping[str, Any], *, now: datetime | None = None
+    ) -> tuple[str, datetime]:
+        import json
+
+        moment = now or datetime.now(UTC)
+        challenge_id = os.urandom(16).hex()
+        expires = moment + CHALLENGE_TTL
+        body = dict(document) | {
+            "kind": kind,
+            "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        try:
+            fd = os.open(
+                self._path(kind, challenge_id),
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+            )
+        except OSError:
+            raise HostEnrolmentRefused("challenge-not-writable") from None
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(body, handle, sort_keys=True)
+        return challenge_id, expires
+
+    def take(
+        self, kind: str, challenge_id: str, *, now: datetime | None = None
+    ) -> dict[str, Any]:
+        import json
+
+        path = self._path(kind, challenge_id)
+        spent = path + ".used"
+        try:
+            os.rename(path, spent)
+        except OSError:
+            raise HostEnrolmentRefused("challenge-unknown-or-spent") from None
+        try:
+            with open(spent, encoding="utf-8") as handle:
+                document = json.load(handle)
+            expires = _instant(document["expires_at"])
+        except (OSError, ValueError, KeyError, HostEnrolmentRefused):
+            raise HostEnrolmentRefused("challenge-unreadable") from None
+        if document.get("kind") != kind:
+            raise HostEnrolmentRefused("challenge-kind-mismatch")
+        if (now or datetime.now(UTC)) >= expires:
+            raise HostEnrolmentRefused("challenge-expired")
+        result: dict[str, Any] = document
+        return result
+
+
+def issue_attester_challenge(
+    store: ChallengeStore, *, host_id: str, now: datetime | None = None
+) -> dict[str, str]:
+    """A fresh single-use challenge for one host's K-att possession proof."""
+    _text(host_id, _HOST, "host-id-invalid")
+    nonce = os.urandom(NONCE_BYTES)
+    challenge_id, expires = store.issue(
+        "attester", {"host_id": host_id, "nonce": _b64url(nonce)}, now=now
+    )
+    return {
+        "challenge_id": challenge_id,
+        "nonce": _b64url(nonce),
+        "host_id": host_id,
+        "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
 
 
 def _text(value: object, pattern: re.Pattern[str], code: str) -> str:
@@ -247,7 +366,11 @@ def _enrol_root(
 
 
 def enrol_host_attester(
-    db: Any, request: Mapping[str, Any], *, now: datetime | None = None
+    db: Any,
+    request: Mapping[str, Any],
+    *,
+    store: ChallengeStore,
+    now: datetime | None = None,
 ) -> dict[str, str]:
     """Enrol K-att as the host's installed root. The caller commits."""
     if not isinstance(request, Mapping) or set(request) != _REQUEST_KEYS:
@@ -265,10 +388,22 @@ def enrol_host_attester(
     if not_after > moment + NOT_AFTER_CAP:
         raise HostEnrolmentRefused("not-after-too-far")
     raw = parse_transit_key(request["transit_key"])
+    challenge_id = request["challenge_id"]
+    if not isinstance(challenge_id, str):
+        raise HostEnrolmentRefused("challenge-id-invalid")
+    # Spent here, before the signature is judged: a wrong answer needs a new one.
+    challenge = store.take("attester", challenge_id, now=moment)
+    if challenge.get("host_id") != host_id:
+        raise HostEnrolmentRefused("challenge-host-mismatch")
     verify_pop(
         raw,
         request["pop_signature"],
-        pop_message(host_id, _nonce(request["nonce"])),
+        pop_message(
+            host_id,
+            fingerprint_of(raw),
+            str(request["not_after"]),
+            _nonce(challenge.get("nonce")),
+        ),
     )
     from vendor_cp.deployment.verification_identities import is_denied_test_key
 
@@ -414,3 +549,191 @@ def set_admission_policy(
     except Exception as error:  # noqa: BLE001
         raise HostEnrolmentRefused(_code(error, "control-policy-refused")) from None
     return {"policy_id": str(policy), "host_id": host.host_id}
+
+
+def enrol_target_credential(
+    db: Any,
+    *,
+    command_id: str,
+    target_id: UUID,
+    key_id: str,
+    public_key_b64url: str,
+) -> dict[str, str]:
+    """Enrol the target-API (execution-observation) public key through Control's
+    `enrol_credential`. It stays PENDING until `activate_credential_by_possession`."""
+    from vendor_cp.deployment.verification_identities import (
+        decode_b64url,
+        is_denied_test_key,
+    )
+
+    control = _control()
+    raw = decode_b64url(public_key_b64url, length=32)
+    if raw is None:
+        raise HostEnrolmentRefused("public-key-invalid")
+    if is_denied_test_key(raw):
+        raise HostEnrolmentRefused("published-test-key")
+    if not _KEY_ID.fullmatch(key_id):
+        raise HostEnrolmentRefused("key-id-invalid")
+    try:
+        credential = control.enrol_credential(
+            db,
+            control.EnrolCredentialCommand(
+                command_id=command_id,
+                target_id=target_id,
+                key_id=key_id,
+                algorithm="ed25519",
+                public_key_b64=public_key_b64url,
+                enrollment_authority=AUTHORITY,
+                actor_ref=AUTHORITY,
+            ),
+        )
+        fingerprint = control.PublicKeyFingerprintV1.from_public_key_b64(
+            public_key_b64url
+        ).canonical
+    except Exception as error:  # noqa: BLE001
+        raise HostEnrolmentRefused(_code(error, "control-credential-refused")) from None
+    return {"credential_id": str(credential), "fingerprint": fingerprint}
+
+
+def _expected_purpose(kind: str) -> str:
+    control = _control()
+    purposes = {
+        "presentation": control.HOST_ADMISSION_PRESENTATION_PURPOSE,
+        "target": control.EXECUTION_OBSERVATION_PURPOSE,
+    }
+    return str(purposes[kind])
+
+
+def _pending_credential(db: Any, credential_id: UUID, kind: str) -> Any:
+    control = _control()
+    row = db.get(control.TargetCredential, credential_id)
+    if row is None or row.status != "pending":
+        raise HostEnrolmentRefused("credential-not-pending")
+    if row.purpose != _expected_purpose(kind):
+        raise HostEnrolmentRefused("credential-purpose-mismatch")
+    return row
+
+
+def issue_possession_challenge(
+    db: Any,
+    store: ChallengeStore,
+    *,
+    credential_id: UUID,
+    kind: str,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    """A CP-issued Kernel possession challenge for one PENDING credential.
+
+    The challenge is stored by CP and is the only copy `activate` will believe.
+    """
+    from dotmac_kernel.licensing import DeploymentPossessionChallenge
+
+    control = _control()
+    row = _pending_credential(db, credential_id, kind)
+    target = control.get_target(db, row.target_id)
+    if target is None:
+        raise HostEnrolmentRefused("target-unknown")
+    moment = now or datetime.now(UTC)
+    challenge_id = os.urandom(16).hex()
+    challenge = DeploymentPossessionChallenge(
+        challenge_id=challenge_id,
+        key_id=row.key_id,
+        deployment_ref=target.target_ref,
+        nonce=os.urandom(NONCE_BYTES),
+        expires_at=moment + CHALLENGE_TTL,
+    )
+    wire = challenge.to_wire()
+    store_id, _ = store.issue(
+        f"possession-{kind}",
+        {"credential_id": str(credential_id), "wire": wire},
+        now=moment,
+    )
+    return {
+        "challenge_id": store_id,
+        "key_id": row.key_id,
+        "credential_id": str(credential_id),
+        "wire_challenge_id": challenge_id,
+        "nonce": wire.get("nonce", ""),
+        "expires_at": challenge.expires_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def activate_credential_by_possession(
+    db: Any,
+    store: ChallengeStore,
+    *,
+    command_id: str,
+    credential_id: UUID,
+    kind: str,
+    challenge_id: str,
+    response: Mapping[str, Any],
+    now: datetime | None = None,
+) -> dict[str, str]:
+    """Verify possession against CP's OWN stored challenge, then activate."""
+    from dotmac_kernel.licensing import (
+        DeploymentPossessionChallenge,
+        DeploymentVerificationKey,
+        verify_possession,
+    )
+
+    control = _control()
+    moment = now or datetime.now(UTC)
+    stored = store.take(f"possession-{kind}", challenge_id, now=moment)
+    if stored.get("credential_id") != str(credential_id):
+        raise HostEnrolmentRefused("challenge-credential-mismatch")
+    row = _pending_credential(db, credential_id, kind)
+    try:
+        challenge = DeploymentPossessionChallenge.from_wire(dict(stored["wire"]))
+        verify_possession(
+            challenge,
+            dict(response),
+            key=DeploymentVerificationKey(
+                key_id=row.key_id,
+                public_key_b64=row.public_key_b64,
+                deployment_ref=challenge.deployment_ref,
+            ),
+            now=moment,
+        )
+    except Exception:  # noqa: BLE001 - every failure is the same refusal
+        raise HostEnrolmentRefused("possession-not-proven") from None
+    try:
+        control.activate_credential(
+            db,
+            control.CredentialTransitionCommand(
+                command_id=command_id, credential_id=credential_id, actor_ref=AUTHORITY
+            ),
+        )
+    except Exception as error:  # noqa: BLE001
+        raise HostEnrolmentRefused(_code(error, "control-credential-refused")) from None
+    return {
+        "credential_id": str(credential_id),
+        "key_id": row.key_id,
+        "fingerprint": row.public_key_fingerprint,
+        "status": "active",
+    }
+
+
+# One named owner per CLI verb (the owner table forbids two verbs sharing a
+# mutating symbol); each fixes the credential kind it may touch.
+
+
+def issue_presentation_challenge(
+    db: Any, store: ChallengeStore, **kw: Any
+) -> dict[str, str]:
+    return issue_possession_challenge(db, store, kind="presentation", **kw)
+
+
+def issue_target_challenge(db: Any, store: ChallengeStore, **kw: Any) -> dict[str, str]:
+    return issue_possession_challenge(db, store, kind="target", **kw)
+
+
+def activate_presentation_key(
+    db: Any, store: ChallengeStore, **kw: Any
+) -> dict[str, str]:
+    return activate_credential_by_possession(db, store, kind="presentation", **kw)
+
+
+def activate_target_credential(
+    db: Any, store: ChallengeStore, **kw: Any
+) -> dict[str, str]:
+    return activate_credential_by_possession(db, store, kind="target", **kw)

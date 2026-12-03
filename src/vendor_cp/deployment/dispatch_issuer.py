@@ -61,6 +61,7 @@ __all__ = [
     "check_expiry",
     "install_custody",
     "open_custody",
+    "open_evidence_signer",
     "issue_authorization",
     "issue_dispatch",
     "require_custody",
@@ -125,6 +126,18 @@ def open_custody(config_path: str, stdin: Any = None, *, owner_uid: int = 0) -> 
     config = transit_custody.load_config(config_path)
     token = transit_custody.read_token(stdin)
     return transit_custody.build_custody(config, token, owner_uid=owner_uid)
+
+
+def open_evidence_signer(
+    config_path: str, stdin: Any = None, *, owner_uid: int = 0
+) -> tuple[PinnedVerificationIdentity, Callable[[bytes], bytes]]:
+    """Transit custody for release evidence (R3 H3): the pinned public identity
+    and a one-signature callable. Token on stdin. Lazy import, as `open_custody`."""
+    from vendor_cp.deployment import transit_custody
+
+    config = transit_custody.load_evidence_config(config_path)
+    token = transit_custody.read_token(stdin)
+    return transit_custody.build_evidence_signer(config, token, owner_uid=owner_uid)
 
 
 def _b64url(raw: bytes) -> str:
