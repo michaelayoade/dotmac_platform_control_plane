@@ -488,42 +488,54 @@ def release_record_deploy_unit(args: argparse.Namespace) -> Result:
 def release_sign_evidence(args: argparse.Namespace) -> Result:
     """Sign release evidence for one checked CI run (attended, per release).
 
-    Refuses `custody_not_configured` until a release-evidence custody exists,
-    before `gh` is run. Prints the evidence file name and its sha256 only.
+    The repository, workflow and source revision come from the catalogue's own
+    record of the release, never from flags. Signing is through a dedicated
+    transit key (token on stdin); with no `--custody transit --custody-config`
+    the verb refuses `custody_not_configured` before the database or `gh` is
+    touched. Prints the evidence file name and its sha256 only.
     """
     import hashlib
+    import os
+    import sys
+    from pathlib import Path
 
+    from vendor_cp.deployment.dispatch_issuer import open_evidence_signer
+    from vendor_cp.deployment.evidence_producer import EvidenceRefused
+    from vendor_cp.deployment.signers import ReleaseEvidenceSignerPointer
+    from vendor_cp.deployment.target_refusals import FoundationBindingsUnavailable
     from vendor_cp.release_evidence import evidence_signing as ev
 
+    if args.custody != "transit" or not args.custody_config:
+        raise refuse(
+            "config.missing",
+            "custody_not_configured: --custody transit and --custody-config are "
+            "required (the token is piped on stdin)",
+        )
     try:
-        envelope = ev.sign_checked_run(
-            ev.PinnedGh(args.gh_path, args.gh_sha256),
-            ev.RunExpectation(
-                repository=args.repository,
-                workflow_path=args.workflow_path,
-                source_revision=args.source_revision,
+        identity, sign = open_evidence_signer(args.custody_config, sys.stdin.buffer)
+        custody = ev.EvidenceCustody(
+            ReleaseEvidenceSignerPointer(ev.EVIDENCE_POINTER, identity.key_id), sign
+        )
+        with platform_db() as db:
+            expected = ev.registered_expectation(
+                db,
+                product_code=args.product_code,
+                product_version=args.product_version,
                 run_id=args.run_id,
-            ),
+            )
+        envelope = ev.sign_checked_run(
+            ev.PinnedGh(args.gh_path, args.gh_sha256), expected, custody=custody
         )
     except ev.GhRunRefused as error:
         raise refuse("owner.plan_refused", f"refused: {error.code}") from None
-    except Exception as error:  # noqa: BLE001
-        from vendor_cp.deployment.evidence_producer import EvidenceRefused
-        from vendor_cp.deployment.target_refusals import FoundationBindingsUnavailable
-
-        if isinstance(error, FoundationBindingsUnavailable):
-            raise refuse("config.missing", f"{error.code}: {error}") from None
-        if isinstance(error, EvidenceRefused):
-            raise refuse("owner.plan_refused", f"refused: {error.refusal}") from None
-        raise
+    except FoundationBindingsUnavailable as error:
+        raise refuse("config.invalid", f"{error.code}: {error}") from None
+    except EvidenceRefused as error:
+        raise refuse("owner.plan_refused", f"refused: {error.refusal}") from None
     raw = json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()
-    import os
-    from pathlib import Path
-
-    directory = Path(args.out_dir)
-    name = f"release-evidence-{args.source_revision}.json"
+    name = f"release-evidence-{expected.source_revision}.json"
     fd = os.open(
-        directory / name,
+        Path(args.out_dir) / name,
         os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
         0o600,
     )
@@ -534,7 +546,7 @@ def release_sign_evidence(args: argparse.Namespace) -> Result:
         references={
             "evidence_file": name,
             "sha256": hashlib.sha256(raw).hexdigest(),
-            "revision": args.source_revision,
+            "revision": expected.source_revision,
         },
     )
 
@@ -1388,17 +1400,25 @@ def _enrolment(call: Callable[[], dict[str, str]]) -> dict[str, str]:
 
 
 def deployment_host_attester_challenge(args: argparse.Namespace) -> Result:
-    from vendor_cp.deployment.host_enrolment import new_attester_challenge
+    from vendor_cp.deployment.host_enrolment import (
+        ChallengeStore,
+        issue_attester_challenge,
+    )
 
+    data = _enrolment(
+        lambda: issue_attester_challenge(
+            ChallengeStore(args.challenge_dir), host_id=args.host_id
+        )
+    )
     return Result(
         command="deployment host-attester-challenge",
-        data={"nonce": new_attester_challenge()},
-        message="sign the possession message over this nonce with the transit key",
+        references=data,
+        message="single-use, expires in 10 minutes; sign the bound PoP message",
     )
 
 
 def deployment_enrol_host_attester(args: argparse.Namespace) -> Result:
-    from vendor_cp.deployment.host_enrolment import enrol_host_attester
+    from vendor_cp.deployment.host_enrolment import ChallengeStore, enrol_host_attester
 
     raw = read_bytes(args.request_file, what="host attester enrolment request")
     try:
@@ -1406,7 +1426,11 @@ def deployment_enrol_host_attester(args: argparse.Namespace) -> Result:
     except json.JSONDecodeError:
         raise refuse("usage.invalid_argument", "the request is not JSON") from None
     with platform_db() as db:
-        data = _enrolment(lambda: enrol_host_attester(db, request))
+        data = _enrolment(
+            lambda: enrol_host_attester(
+                db, request, store=ChallengeStore(args.challenge_dir)
+            )
+        )
         db.commit()
     return Result(
         command="deployment enrol-host-attester",
@@ -1438,6 +1462,77 @@ def deployment_enrol_presentation_key(args: argparse.Namespace) -> Result:
         references=data,
         message="enrolled PENDING: activate it only after possession is proven",
     )
+
+
+def deployment_enrol_target_credential(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import enrol_target_credential
+
+    with platform_db() as db:
+        data = _enrolment(
+            lambda: enrol_target_credential(
+                db,
+                command_id=args.command_id,
+                target_id=UUID(args.target_id),
+                key_id=args.key_id,
+                public_key_b64url=args.public_key_b64url,
+            )
+        )
+        db.commit()
+    return Result(
+        command="deployment enrol-target-credential",
+        references=data,
+        message="enrolled PENDING: activate it only after possession is proven",
+    )
+
+
+def deployment_possession_challenge(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import (
+        ChallengeStore,
+        issue_possession_challenge,
+    )
+
+    with platform_db() as db:
+        data = _enrolment(
+            lambda: issue_possession_challenge(
+                db,
+                ChallengeStore(args.challenge_dir),
+                credential_id=UUID(args.enrolment_id),
+                kind=args.kind,
+            )
+        )
+    return Result(
+        command=args.command,
+        references=data,
+        message="single-use, expires in 10 minutes; the key's holder signs it",
+    )
+
+
+def deployment_activate_by_possession(args: argparse.Namespace) -> Result:
+    from vendor_cp.deployment.host_enrolment import (
+        ChallengeStore,
+        activate_credential_by_possession,
+    )
+
+    try:
+        response = json.loads(
+            read_bytes(args.response_file, what="possession response")
+        )
+    except json.JSONDecodeError:
+        raise refuse("usage.invalid_argument", "the response is not JSON") from None
+    with platform_db() as db:
+        data = _enrolment(
+            lambda: activate_credential_by_possession(
+                db,
+                ChallengeStore(args.challenge_dir),
+                command_id=args.command_id,
+                credential_id=UUID(args.enrolment_id),
+                kind=args.kind,
+                challenge_id=args.challenge_id,
+                response=response,
+            )
+        )
+        db.commit()
+    return Result(command=args.command, references=data)
 
 
 def deployment_bind_target_host(args: argparse.Namespace) -> Result:

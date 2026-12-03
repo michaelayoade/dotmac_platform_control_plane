@@ -292,7 +292,8 @@ def test_the_evidence_contract_matches_the_installed_foundation() -> None:
     document = release_evidence_document(facts())
     parsed = evidence.ReleaseEvidenceV1.from_document(document)
     assert parsed.canonical_bytes() == canonical_bytes(document)
-    assert parsed.from_a_fork() is False
+    # `from_a_fork` is a property (a bool), not a method (R3 M9).
+    assert parsed.from_a_fork is False
 
 
 def test_an_identity_of_another_purpose_is_refused() -> None:
