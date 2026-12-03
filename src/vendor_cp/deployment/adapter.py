@@ -449,11 +449,10 @@ def set_target_desired_state(db: Session, request: DesiredStateRequest) -> Targe
         ),
         expected_version=request.expected_version,
         actor_ref=request.actor_ref,
-        **(
-            {"descriptor_path": request.descriptor_path, "params": request.params}
-            if request.descriptor_path is not None
-            else {}
-        ),
+        # Both default to None in the command, which is what a non-descriptor
+        # request carries, so passing them unconditionally changes nothing.
+        descriptor_path=request.descriptor_path,
+        params=request.params,
     )
     if request.descriptor_path is None:
         return set_desired_state(db, command)
