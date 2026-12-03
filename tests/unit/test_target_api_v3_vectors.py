@@ -6,18 +6,17 @@ as one more pending key, joined to the signed dispatch), the closed refusal code
 of that join and the execution facts a CP `resolve` serves. It is vendored here
 byte-identical under `tests/fixtures/target_api/` and pinned by sha256 below.
 
-**Status.** Control a19 is declared and unpublished; the bytes vendored here are
-Control PR #78 at head `b821bfb1` (sha256 `7a69eb07`, unpadded base64url
-signatures, the full `/2` join, the denylist spellings), which supersedes the
-earlier `ecff693f` bytes. If Control re-signs again this fixture and
+**Status.** Control a19 is published; the bytes vendored here are the published
+file at Control main `adc09cbb` (sha256 `5b68abdf`), which supersedes the earlier
+`7a69eb07` (PR #78 head `b821bfb1`) and `ecff693f` bytes. If Control re-signs again this fixture and
 `PINNED_V3_SHA256` are replaced TOGETHER (a mismatch fails the first test below,
 so a stale pin cannot hide behind a skip).
 
 **The replay is gated** on the installed Control carrying `target_api_v3`, i.e. on
 the a19 pin landing in this repository (plan step B3). While Control a18 is pinned
 every replay test SKIPS with the reason below; it is not a pass. Once a19 is
-pinned they run unconditionally. To run them against the unpublished a19 source
-before then, put a19's `src/` first on `PYTHONPATH`.
+pinned they run unconditionally. To run them against a19's source
+before then, put its `src/` first on `PYTHONPATH`.
 
 What CP replays (the server's half): the materials document through the real
 router and handler, the closed refusal codes, and the resolve facts CP hands the
@@ -56,7 +55,7 @@ from vendor_cp.deployment.target_api.consumption import (
 )
 
 V3_FILE = VECTOR_FILE.with_name("target_api_v3.json")
-PINNED_V3_SHA256 = "7a69eb07227f1e8165997662f1375a50303c7e658d6a87fb36f315c65d80c3f7"
+PINNED_V3_SHA256 = "5b68abdf2969c9f9d4d72059c9db039188d986463dfa6edbeb8ddab0c17e3196"
 GATE_REASON = (
     "Control a19 (target_api_v3) is not installed: the a19 pin has not landed "
     "(plan B3); the vendored v3 vectors are not final"

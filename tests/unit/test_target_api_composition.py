@@ -336,7 +336,6 @@ def test_install_never_raises_for_missing_configuration(
 def test_install_serves_what_was_composed(clean_runtime: None, tmp_path: Path) -> None:
     env = {
         **_key_file(tmp_path),
-        "DATABASE_URL": "postgresql+psycopg://x@127.0.0.1:1/none",
         "PLATFORM_DATABASE_URL": "postgresql+psycopg://x@127.0.0.1:1/none",
     }
     result = composition.install_target_api_runtime(env)
@@ -356,3 +355,27 @@ def test_the_composition_reads_names_not_values() -> None:
     source = Path(composition.__file__).read_text(encoding="utf-8")
     assert "print(" not in source and "logging" not in source
     assert "os.environ" in source  # read only here, outside the target_api package
+
+
+def test_the_second_pool_is_bounded_and_platform_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Michael accepted a second pool, bounded: the bound is explicit and pinned."""
+    assert composition.POOL_BOUND == 4
+    seen: dict[str, Any] = {}
+    from dotmac_kernel import session_runtime
+
+    real = session_runtime.DatabaseRuntime.from_urls
+
+    def spy(**kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(session_runtime.DatabaseRuntime, "from_urls", staticmethod(spy))
+    composition._platform_sessions(
+        {"PLATFORM_DATABASE_URL": "postgresql+psycopg://x@127.0.0.1:1/none"}
+    )
+    assert seen["platform_pool_size"] + seen["platform_max_overflow"] == 4
+    # the unused app-side engine is pinned to one connection and never touched
+    assert seen["pool_size"] + seen["max_overflow"] == 1
+    assert seen["database_url"] == seen["platform_database_url"]
