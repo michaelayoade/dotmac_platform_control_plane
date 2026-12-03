@@ -15,7 +15,6 @@ is byte-identical on both.
 
 from __future__ import annotations
 
-import ast
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,8 +22,20 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from test_target_bindings import (  # noqa: F401  (fixtures and builders, imported)
+    ATTEMPT,
+    TARGET,
+    Rig,
+    _admit,
+    _foundation_module,
+    _Req,
+    _request,
+    job,
+    rig,
+)
 
 from vendor_cp.deployment import target_providers as bindings
+from vendor_cp.deployment import target_providers as tp
 from vendor_cp.deployment.target_api import production
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,58 +45,47 @@ WIRE: dict[str, Any] = json.loads(
 NOW = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
 
 
-def _dict_keys(function: ast.AST, *, containing: str) -> set[str]:
-    """Keys of the dict literal in `function` that has the key `containing`."""
-    for node in ast.walk(function):
-        if isinstance(node, ast.Dict):
-            keys = {k.value for k in node.keys if isinstance(k, ast.Constant)}
-            if containing in keys:
-                return {str(k) for k in keys}
-    raise AssertionError(f"no dict literal with {containing!r}")
-
-
-def _method(cls: str, name: str) -> ast.AST:
-    source = Path(bindings.__file__).read_text(encoding="utf-8")
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.ClassDef) and node.name == cls:
-            for item in node.body:
-                if isinstance(item, ast.FunctionDef) and item.name == name:
-                    return item
-    raise AssertionError(f"{cls}.{name}")
-
-
 def test_the_server_pins_the_specified_request_key_sets() -> None:
     assert production.RESOLVE_KEYS == set(WIRE["resolve_request"])
     assert production.CONSUME_KEYS == set(WIRE["consume_request"])
     assert production._PRESENTED_KEYS == set(WIRE["presented"])
 
 
-def _first_method(cls: str, *names: str) -> ast.AST:
-    for name in names:
-        try:
-            return _method(cls, name)
-        except AssertionError:
-            continue
-    raise AssertionError(f"{cls}.{names}")
-
-
-def test_the_bindings_build_exactly_the_specified_request_bodies() -> None:
-    # `resolve` was renamed `resolve_with_answer` when run_job landed (D, 5693c7c)
-    resolve = _first_method("TargetRuntime", "resolve_with_answer", "resolve")
-    assert _dict_keys(resolve, containing="presentation") == set(
-        WIRE["resolve_request"]
+def test_the_bindings_RUN_their_builders_and_the_server_accepts_what_they_send(
+    request: pytest.FixtureRequest,
+) -> None:
+    """The builders are EXECUTED (not read): the bodies they really send are fed
+    to the server's closed-set and presented checks. `consume_run_job` MUST exist:
+    its absence fails here (an AttributeError), it is never tolerated."""
+    deploy_rig: Rig = request.getfixturevalue("rig")
+    job_pair = request.getfixturevalue("job")
+    # deploy: admit, resolve, consume
+    runtime = deploy_rig.runtime()
+    _, trace = _admit(runtime)
+    authority = tp.TargetAuthorityProvider(runtime)
+    assert authority.consume_dispatch(request=_request(trace)) is None
+    calls = [c for c in deploy_rig.client.calls if c[0] in {"resolve", "consume"}]
+    resolve_body = next(body for verb, body in calls if verb == "resolve")
+    deploy_body = next(body for verb, body in calls if verb == "consume")
+    # run_job: its own resolve and consume
+    job_rig, job_authority = job_pair
+    job_rig.client.consume_answer = {"committed": {}, "lease_expires_at": 1_790_000_000}
+    job_authority.resolve_run_job(
+        authorization_material={"a": 1}, dispatch_material={"d": 1}, target=TARGET
     )
-    # deploy AND run_job post the same body
-    for name in ("consume_dispatch", "consume_run_job"):
-        try:
-            consume = _method("TargetAuthorityProvider", name)
-        except AssertionError:
-            assert name == "consume_run_job", "consume_dispatch must exist"
-            continue  # run_job bindings not in this tree yet
-        assert _dict_keys(consume, containing="resolution_id") == set(
-            WIRE["consume_request"]
-        ), name
-        assert _dict_keys(consume, containing="candidate") == set(WIRE["presented"])
+    job_authority.consume_run_job(request=_Req())
+    job_calls = [c for c in job_rig.client.calls if c[0] in {"resolve", "consume"}]
+    job_resolve = next(body for verb, body in job_calls if verb == "resolve")
+    job_consume = next(body for verb, body in job_calls if verb == "consume")
+
+    for body in (resolve_body, job_resolve):
+        assert production._wire_keys(body) == production.RESOLVE_KEYS
+        assert set(body) == set(WIRE["resolve_request"])
+    for body in (deploy_body, job_consume):
+        assert production._wire_keys(body) == production.CONSUME_KEYS
+        assert set(body) == set(WIRE["consume_request"])
+        assert set(production._presented(body)) == set(WIRE["presented"])
+        assert set(body["expected_context"]) == set(WIRE["facts"])
 
 
 def test_the_bindings_accept_exactly_the_specified_answer() -> None:

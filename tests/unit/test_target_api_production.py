@@ -1375,3 +1375,14 @@ def test_a_snapshot_without_a_lease_window_is_refused_not_defaulted(
             lease_ttl_seconds=plan.lease_ttl_seconds,
             lease_max_seconds=plan.lease_max_seconds,
         )
+
+
+def test_the_resolve_route_refuses_a_full_consume_body(db: Session) -> None:
+    """R3b N7: `/resolve` is the resolve route; a consume-shaped body is refused
+    before any Control call (it used to be accepted and answered)."""
+    attempt = _seed(db, attempt_id=UUID(DISPATCH))
+    log: list[str] = []
+    service, _ = _service(FakeOps(attempt, log), FakeLeaseStore(log))
+    result = service.resolve(_call(), db, dict(CONSUME_BODY))
+    assert (result.status, result.body) == (400, {"error": "bad_request"})
+    assert log == []
