@@ -10,8 +10,8 @@ byte-identical under `tests/fixtures/target_api/` and pinned by sha256 below.
 file at Control main `adc09cbb` (sha256 `5b68abdf`, unpadded base64url
 signatures, the full `/2` join, the denylist spellings), which supersedes
 the earlier `7a69eb07` (PR #78 head `b821bfb1`) and `ecff693f` bytes. If Control
-re-signs again this fixture and `PINNED_V3_SHA256` are replaced TOGETHER (a mismatch fails the first test below,
-so a stale pin cannot hide behind a skip).
+re-signs again this fixture and `PINNED_V3_SHA256` are replaced TOGETHER (a
+mismatch fails the first test below, so a stale pin cannot hide behind a skip).
 
 **The replay is gated** on the installed Control carrying `target_api_v3`, i.e. on
 the a19 pin landing in this repository (plan step B3). While Control a18 is pinned
