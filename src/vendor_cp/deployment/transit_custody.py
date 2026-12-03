@@ -850,7 +850,22 @@ def build_evidence_signer(
         owner_uid=owner_uid,
     )
     client = EvidenceTransitClient(config, token)  # type: ignore[arg-type]
-    return identity, lambda message: client.sign(config.release_evidence_key, message)
+
+    def sign(message: bytes) -> bytes:
+        raw = client.sign(config.release_evidence_key, message)
+        # Proven against the PUBLIC pinned identity before it leaves custody, as
+        # the dispatch path does (R3b N4): a config naming another key (an a2 key,
+        # a rotated version, a mismatched identity file) refuses here, not late at
+        # `accept_release_evidence` on the target.
+        encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+        if not identity.verify_signature(message, encoded):
+            raise _refuse(
+                "the release-evidence signature does not verify against the "
+                "pinned identity"
+            )
+        return raw
+
+    return identity, sign
 
 
 def render_evidence_policy(config: EvidenceTransitConfig) -> str:
