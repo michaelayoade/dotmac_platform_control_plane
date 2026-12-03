@@ -7,8 +7,9 @@ of that join and the execution facts a CP `resolve` serves. It is vendored here
 byte-identical under `tests/fixtures/target_api/` and pinned by sha256 below.
 
 **Status.** Control a19 is published; the bytes vendored here are the published
-file at Control main `adc09cbb` (sha256 `5b68abdf`), which supersedes the earlier
-`7a69eb07` (PR #78 head `b821bfb1`) and `ecff693f` bytes. If Control re-signs again this fixture and
+file at Control main `adc09cbb` (sha256 `5b68abdf`, unpadded base64url
+signatures, the full `/2` join, the denylist spellings), which supersedes the
+earlier `7a69eb07` (PR #78 head `b821bfb1`) and `ecff693f` bytes. If Control re-signs again this fixture and
 `PINNED_V3_SHA256` are replaced TOGETHER (a mismatch fails the first test below,
 so a stale pin cannot hide behind a skip).
 

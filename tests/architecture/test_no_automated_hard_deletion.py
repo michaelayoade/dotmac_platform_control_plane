@@ -667,7 +667,9 @@ LANE3_E10_IMPORTERS = frozenset(
     {
         "vendor_cp.deployment.lane3_record",
         "vendor_cp.deployment.materials_producer",
-        "vendor_cp.deployment.transit_custody",
+        # `transit_custody` is NOT here: it imports `Custody` from
+        # `dispatch_issuer` (Q-W8), so it no longer reaches `lane3_e10`. Removing
+        # it TIGHTENS this set; nothing was added to it.
     }
 )
 ROUTE_IDENTIFIERS = frozenset(
@@ -974,7 +976,7 @@ def _planted(**extra: str) -> dict[str, str]:
             "def g():\n    from vendor_cp.deployment import lane3_e10\n"
         ),
         "vendor_cp.deployment.transit_custody": (
-            "from vendor_cp.deployment.materials_producer import g\n"
+            "from vendor_cp.deployment.dispatch_issuer import Custody\n"
         ),
     }
     sources.update({k.replace("__", "."): v for k, v in extra.items()})
@@ -1044,7 +1046,6 @@ def test_a_lazy_package_relative_import_reaches_the_online_root(
         "import importlib\nimportlib.import_module('vendor_cp.deployment.lane3_e10')\n",
         "import importlib\nimportlib.import_module('.lane3_e10', 'vendor_cp.deployment')\n",  # noqa: E501
         "from vendor_cp.deployment.materials_producer import g\n",  # transitive
-        "from vendor_cp.deployment.transit_custody import g\n",
     ],
 )
 def test_a_planted_importer_of_the_command_breaks_the_closure(plant: str) -> None:

@@ -1,4 +1,4 @@
-"""Replay of Control a19's `target_api_v3.json` (Control #78 head b821bfb1).
+"""Replay of Control a19's `target_api_v3.json` (Control a19 main adc09cbb).
 
 The file is vendored byte-identically and pinned by sha256. Parts that need only
 CP's own code run always; the part that replays the envelopes through Control's
@@ -11,7 +11,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -21,19 +20,11 @@ from vendor_cp.deployment import verification_identities as vi
 from vendor_cp.deployment.target_refusals import FoundationBindingsUnavailable
 
 VECTOR = Path(__file__).resolve().parents[1] / "fixtures/target_api/target_api_v3.json"
-VECTOR_SHA256 = "7a69eb07227f1e8165997662f1375a50303c7e658d6a87fb36f315c65d80c3f7"
+VECTOR_SHA256 = "5b68abdf2969c9f9d4d72059c9db039188d986463dfa6edbeb8ddab0c17e3196"
 
 
 def _document() -> dict[str, Any]:
     return json.loads(VECTOR.read_bytes())
-
-
-def _a19_installed() -> bool:
-    try:
-        parts = version("dotmac-deployment-control").split("a")
-        return int(parts[1]) >= 19
-    except Exception:
-        return False
 
 
 def test_the_vendored_vector_is_byte_identical_to_the_pinned_one() -> None:
@@ -65,45 +56,3 @@ def test_a_padded_signature_never_verifies_under_cp() -> None:
     assert case["ok"] is False
     signature = case["dispatch_envelope"]["signature"]
     assert "=" in signature or vi.decode_b64url(signature, length=64) is None
-
-
-class _Verifier:
-    """CP's Ed25519 check over a vector key (the denylist is bypassed on purpose:
-    these are the public test keys, used only to replay the vector)."""
-
-    def __init__(self, identity: dict[str, str]) -> None:
-        self._key = base64.urlsafe_b64decode(identity["public_key_b64u"] + "==")
-
-    def _ok(self, canonical_bytes: bytes, signature: str) -> bool:
-        return vi._ed25519(self._key, canonical_bytes, signature)
-
-    def verify(self, *, canonical_bytes: bytes, signature: str, **_: object) -> bool:
-        return self._ok(canonical_bytes, signature)
-
-    verify_dispatch = verify
-
-
-@pytest.mark.skipif(
-    not _a19_installed(),
-    reason="GATED: needs installed dotmac-deployment-control >= 0.1.0a19 (CP pins "
-    "a18 until the a19 pin commit); replay the envelopes through Control's own "
-    "verifiers then",
-)
-def test_every_vector_case_replays_through_control_a19() -> None:  # pragma: no cover
-    from datetime import datetime
-
-    import dotmac_deployment_control as control
-
-    document = _document()
-    verifier = _Verifier(document["identities"]["authorization"])
-    for case in document["verification"]["cases"]:
-        at = datetime.fromisoformat(case["at"].replace("Z", "+00:00"))
-        try:
-            control.verify_authorization_envelope(
-                case["authorization_envelope"], verifier=verifier, at=at
-            )
-            passed = True
-        except Exception:
-            passed = False
-        if case["ok"]:
-            assert passed, case["name"]
