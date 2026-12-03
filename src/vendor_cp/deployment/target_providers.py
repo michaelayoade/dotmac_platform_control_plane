@@ -41,8 +41,13 @@ omits refuses here, it is never guessed]:
 * 200 means committed; 409 `already_consumed` is a REFUSAL here (this run did not
   consume; a crash replay goes through `lookup_committed`).
 
-Foundation, Control and the effects are imported lazily, so importing this module
-needs only the standard library and `cryptography`.
+Foundation and the effects are imported lazily, so importing this module needs no
+Foundation. Control's contract module (`dotmac_deployment_control.target_api`) is
+imported WITH the client, and importing Control loads SQLAlchemy, the Kernel and
+FastAPI as LIBRARIES. What the target never has is a database driver, a DSN, an
+engine or a connection (`tests/architecture/test_bindings_no_database.py` pins the
+loaded module set). The CP wheel is installed on the target `--no-deps`, from an
+explicit hash list that carries no `psycopg`, `alembic` or `uvicorn`.
 """
 
 from __future__ import annotations
@@ -79,7 +84,7 @@ from vendor_cp.deployment.target_api.client import (
     ConsumptionClientError,
     ControlConsumptionClient,
     ControlRefusedError,
-    UrllibTransport,
+    PinnedHttpsTransport,
     load_pop_seed,
     refuse_database_environment,
 )
@@ -172,6 +177,17 @@ _CONTEXT_FIELDS: Final = frozenset(
         *CONTROL_FACT_NAMES,
     }
 )
+RUN_JOB_OPERATION: Final = "run_job"
+#: Foundation's operator job reads exactly these keys from the resolved context.
+RUN_JOB_RESOLVED_KEYS: Final = (
+    "operation",
+    "dispatch_id",
+    "dispatched_job",
+    "image",
+    "job_binding_names",
+    "secrets_namespace",
+    "descriptor_digest",
+)
 _MAX_DOCUMENT_BYTES: Final = 256 * 1024
 _SIGNED_CLOCK_MAX_AGE: Final = timedelta(seconds=5)
 _CONSUMPTION_REF: Final = re.compile(
@@ -211,8 +227,10 @@ def _read_owned_file(path: str, *, what: str, owner_uid: int | None) -> bytes:
     return data
 
 
-def _json_object(path: str, *, what: str) -> dict[str, Any]:
-    data = _read_owned_file(path, what=what, owner_uid=None)
+def _json_object(
+    path: str, *, what: str, owner_uid: int | None = None
+) -> dict[str, Any]:
+    data = _read_owned_file(path, what=what, owner_uid=owner_uid)
     try:
         document = json.loads(data.decode("utf-8"))
     except Exception:
@@ -230,6 +248,7 @@ class TargetApiConfig:
     target_ref: str
     credential_id: str
     response_keys_b64u: tuple[str, ...]
+    spki_pins: tuple[str, ...]
     ca_file: str | None
 
 
@@ -268,6 +287,19 @@ def load_agent_config(path: str, *, owner_uid: int = 0) -> TargetApiConfig:
             f"{what} carries no usable cp_response_public_keys_b64url",
             TargetRefusal.TARGET_API_CONFIG_INVALID,
         )
+    pins = document.get("cp_spki_sha256")
+    if (
+        not isinstance(pins, list)
+        or not pins
+        or any(
+            not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None
+            for pin in pins
+        )
+    ):
+        raise _refuse(
+            f"{what} carries no usable cp_spki_sha256 (the pin is mandatory)",
+            TargetRefusal.TARGET_API_CONFIG_INVALID,
+        )
     ca = document.get("cp_ca_file")
     if ca is not None and (not isinstance(ca, str) or not ca.strip()):
         raise _refuse(
@@ -279,6 +311,7 @@ def load_agent_config(path: str, *, owner_uid: int = 0) -> TargetApiConfig:
         target_ref=text("target_ref"),
         credential_id=text("credential_id"),
         response_keys_b64u=tuple(keys),
+        spki_pins=tuple(pins),
         ca_file=ca,
     )
 
@@ -293,12 +326,19 @@ class HostFacts:
     controller_ssh_fingerprint: str
 
 
-def host_facts_source(path: str) -> Callable[[], HostFacts]:
-    """Re-read on every observation; the document is exactly `HostFacts`' fields."""
+def host_facts_source(path: str, *, owner_uid: int = 0) -> Callable[[], HostFacts]:
+    """Re-read on every observation; the document is exactly `HostFacts`' fields.
+
+    The file is enrolment evidence the agent must not be able to rewrite: it must
+    be a regular file owned by `owner_uid` (root) and not writable by group or
+    others, the same protection the agent demands of its own config. (The fixture
+    that pins its schema is AB13-K's and does not exist yet; the match of the
+    agent's and CP's fixture shas stays gated on it.)
+    """
     what = f"host facts ({EXECUTION_CONTEXT_MATERIALS_ENV})"
 
     def _observe() -> HostFacts:
-        document = _json_object(path, what=what)
+        document = _json_object(path, what=what, owner_uid=owner_uid)
         if set(document) != set(HOST_FACT_NAMES):
             raise _refuse(f"{what} materials do not match the closed contract")
         values = [document[name] for name in HOST_FACT_NAMES]
@@ -672,11 +712,19 @@ class TargetRuntime:
         return load_admission_document(self.need(HOST_ADMISSION_MATERIALS_ENV))
 
     def host_facts(self) -> HostFacts:
-        return host_facts_source(self.need(EXECUTION_CONTEXT_MATERIALS_ENV))()
+        return host_facts_source(
+            self.need(EXECUTION_CONTEXT_MATERIALS_ENV), owner_uid=self._owner_uid
+        )()
 
     # -- network calls, each judged by the client -------------------------------
 
     def resolve(self, admission: AdmissionDocument) -> ResolvedContext:
+        return self.resolve_with_answer(admission)[0]
+
+    def resolve_with_answer(
+        self, admission: AdmissionDocument
+    ) -> tuple[ResolvedContext, Mapping[str, Any]]:
+        """The closed context AND the signed answer it came from (run_job fields)."""
         try:
             answer = self.client.resolve(
                 {
@@ -705,7 +753,7 @@ class TargetRuntime:
                 "the target API resolved a different target",
                 TargetRefusal.CONTROL_CONTEXT_REJECTED,
             )
-        return resolved
+        return resolved, answer
 
     def observe_facts(self, resolved: ResolvedContext) -> object:
         """`ExecutionContextV3`: Control's facts from resolve, host facts from file.
@@ -761,7 +809,9 @@ def refuse_database_environment_on_target(env: Mapping[str, str]) -> None:
 
 def _default_client(config: TargetApiConfig, env: Mapping[str, str]) -> Any:
     try:
-        transport = UrllibTransport(config.cp_url, ca_file=config.ca_file)
+        transport = PinnedHttpsTransport(
+            config.cp_url, spki_pins=config.spki_pins, ca_file=config.ca_file
+        )
     except (ValueError, OSError):
         raise _refuse(
             "the agent config's cp_url or cp_ca_file is unusable",
@@ -967,6 +1017,146 @@ class TargetAuthorityProvider:
             ) from None
         # No fallible work follows the committed answer.
 
+    # -- run_job (Foundation's operator-job entry point; H2) ---------------------
+
+    def resolve_run_job(
+        self,
+        *,
+        authorization_material: Mapping[str, Any],
+        dispatch_material: Mapping[str, Any],
+        target: str,
+    ) -> Mapping[str, Any]:
+        """Verify the pair, resolve over the API, return the job's resolved context.
+
+        Closed contract (the same routes as a deploy; no new route):
+
+        * the pair is verified HERE by Control's attester under the pinned
+          authorization and dispatch identities (no CP vouching for itself);
+        * `POST resolve {dispatch_id, presentation}` is exactly the deploy
+          request. A `run_job` plan's answer carries, besides the closed
+          `context`, EXACTLY these top-level keys: `operation` (== `run_job`),
+          `dispatch_id`, `dispatched_job`, `image`, `job_binding_names`,
+          `secrets_namespace` and `descriptor_digest`. A missing key, another
+          operation, or a receipt that disagrees with the signed context on the
+          dispatch, the target or any of the twelve facts refuses;
+        * the returned mapping is those seven keys and nothing else.
+        """
+        runtime = self._runtime
+        admission = runtime.admission()
+        resolved, answer = runtime.resolve_with_answer(admission)
+        receipt = self._attested_receipt(authorization_material, dispatch_material)
+        _require_receipt_matches(receipt, resolved, target=target)
+        if resolved.operation != RUN_JOB_OPERATION or set(RUN_JOB_RESOLVED_KEYS) - set(
+            answer
+        ):
+            raise _refuse(
+                "the resolved plan is not a complete run_job context",
+                TargetRefusal.CONTROL_CONTEXT_REJECTED,
+            )
+        if answer["operation"] != RUN_JOB_OPERATION:
+            raise _refuse(
+                "the resolved plan is not a run_job",
+                TargetRefusal.CONTROL_CONTEXT_REJECTED,
+            )
+        return {name: answer[name] for name in RUN_JOB_RESOLVED_KEYS}
+
+    def consume_run_job(self, *, request: object) -> Mapping[str, Any]:
+        """Commit the dispatch over `POST consume`; return `lease_expires_at`.
+
+        The body is the deploy consume body (nine closed keys, `presented` exactly
+        `presentation`/`candidate`/`installed`): the host-admission documents and
+        the twelve facts travel with it, the pair is re-verified on the server,
+        and the F2 attestation pair is verified locally first, exactly as a deploy
+        does. `expected_execution_plan_digest` is the digest of the VERIFIED
+        receipt (Control's own spelling). The 200 answer carries a top-level
+        integer `lease_expires_at` (epoch seconds); anything else refuses. A 409
+        `already_consumed` raises an error with `status == 409`, which Foundation
+        reports as `job_already_consumed`.
+        """
+        runtime = self._runtime
+        dispatch_id = _field(request, "dispatch_id")
+        target = _field(request, "target")
+        _, trace = TargetHostSourceProvider(runtime).admit_host_source()
+        continuation = _field(trace, "opaque_finalization")
+        if not isinstance(continuation, _Continuation):
+            raise _refuse("unrecognized F2 continuation")
+        resolved = continuation.context
+        if dispatch_id != resolved.dispatch_id:
+            raise _refuse(
+                "the job's dispatch is not the admitted dispatch",
+                TargetRefusal.CONTROL_CONTEXT_REJECTED,
+            )
+        authorization_json = _text_of(_field(request, "authorization_material_json"))
+        dispatch_json = _text_of(_field(request, "dispatch_material_json"))
+        try:
+            receipt = self._attested_receipt(
+                json.loads(authorization_json), json.loads(dispatch_json)
+            )
+        except ValueError:
+            raise _refuse(
+                "job authorization or dispatch material is not JSON"
+            ) from None
+        _require_receipt_matches(receipt, resolved, target=target)
+        plan_digest = receipt.get("execution_plan_digest")
+        if not isinstance(plan_digest, str) or not plan_digest:
+            raise _refuse("the verified receipt carries no execution plan digest")
+        admission = continuation.admission
+        body: dict[str, object] = {
+            "dispatch_id": dispatch_id,
+            "resolution_id": resolved.resolution_id,
+            "lease_id": runtime.need(LEASE_ID_ENV),
+            "authorization_material_json": authorization_json,
+            "dispatch_material_json": dispatch_json,
+            "expected_execution_plan_digest": plan_digest,
+            "control_consumption_ref": f"control-dispatch:{dispatch_id}",
+            "expected_context": resolved.control_facts(),
+            "presented": {
+                "presentation": dict(admission.presentation),
+                "candidate": dict(admission.candidate_raw),
+                "installed": dict(admission.installed_raw),
+            },
+        }
+        try:
+            answer = runtime.client.consume(body)
+        except AlreadyConsumedError:
+            raise _AlreadyConsumed(
+                "the dispatch was already consumed; this run does not consume it again",
+                code=TargetRefusal.DISPATCH_ALREADY_CONSUMED,
+            ) from None
+        except ControlRefusedError as refusal:
+            raise _refuse(
+                f"the target API refused consume ({refusal.code})",
+                TargetRefusal.TARGET_API_REFUSED,
+            ) from None
+        except ConsumptionClientError as error:
+            raise _refuse(
+                f"the target API could not answer consume ({error.code})",
+                TargetRefusal.TARGET_API_UNREACHABLE,
+            ) from None
+        expiry = answer.get("lease_expires_at")
+        if type(expiry) is not int or expiry < 1:
+            raise _refuse(
+                "the consume answer carries no integer lease_expires_at",
+                TargetRefusal.TARGET_API_REFUSED,
+            )
+        return {"lease_expires_at": expiry}
+
+    def _attested_receipt(
+        self, authorization: Mapping[str, Any], dispatch: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        try:
+            return self._attester.attest_pair(
+                authorization_material=authorization, dispatch_material=dispatch
+            )
+        except FoundationBindingsUnavailable:
+            raise
+        except Exception:
+            # Control's refusal text can carry material; the type alone is enough.
+            raise _refuse(
+                "Control refused the authorization and dispatch pair",
+                TargetRefusal.CONTROL_SECURITY_REFUSED,
+            ) from None
+
     def lookup_committed(self, *, control_consumption_ref: str) -> object:
         """CP's committed marker after a crash. Never consumes."""
         match = _CONSUMPTION_REF.fullmatch(control_consumption_ref)
@@ -979,6 +1169,33 @@ class TargetAuthorityProvider:
                 f"the target API could not answer committed ({error.code})",
                 TargetRefusal.TARGET_API_UNREACHABLE,
             ) from None
+
+
+class _AlreadyConsumed(FoundationBindingsUnavailable):
+    """`status == 409`: Foundation's operator job reports `job_already_consumed`."""
+
+    status = 409
+
+
+def _require_receipt_matches(
+    receipt: Mapping[str, Any], resolved: ResolvedContext, *, target: str
+) -> None:
+    """The verified pair and the signed resolve must say the same thing."""
+    if (
+        receipt.get("dispatch_id") != resolved.dispatch_id
+        or receipt.get("target_ref") != target
+        or target != resolved.target_ref
+    ):
+        raise _refuse(
+            "the verified pair is not for the resolved dispatch and target",
+            TargetRefusal.CONTROL_CONTEXT_REJECTED,
+        )
+    for name, expected in resolved.control_facts().items():
+        if str(receipt.get(name)) != str(expected):
+            raise _refuse(
+                f"the verified pair disagrees with the resolved context on {name}",
+                TargetRefusal.CONTROL_CONTEXT_REJECTED,
+            )
 
 
 def _text_of(value: object) -> str:

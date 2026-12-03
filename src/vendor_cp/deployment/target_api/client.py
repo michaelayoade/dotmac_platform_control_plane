@@ -21,23 +21,27 @@ client exists to remove.
 
 from __future__ import annotations
 
+import hashlib
+import http.client
 import json
+import re
 import secrets
 import ssl
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Protocol
+from urllib.parse import urlparse
 
+from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from dotmac_deployment_control import target_api as c
 
 __all__ = [
@@ -49,7 +53,8 @@ __all__ = [
     "DatabaseReachRefused",
     "Transport",
     "TransportResponse",
-    "UrllibTransport",
+    "spki_sha256",
+    "PinnedHttpsTransport",
     "load_pop_seed",
     "refuse_database_environment",
 ]
@@ -121,25 +126,58 @@ class Transport(Protocol):
     ) -> TransportResponse: ...
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        return None
+_MAX_RESPONSE: Final = 4 * 1024 * 1024
+_SPKI_PIN: Final = re.compile(r"[0-9a-f]{64}")
 
 
-class UrllibTransport:
-    """HTTPS to the one CP origin, the CA pinned at enrolment, no redirects."""
+def spki_sha256(der_certificate: bytes) -> str:
+    """sha256 of the certificate's SubjectPublicKeyInfo, lowercase hex (the agent's)."""
+    certificate = x509.load_der_x509_certificate(der_certificate)
+    spki = certificate.public_key().public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    )
+    return hashlib.sha256(spki).hexdigest()
+
+
+class PinnedHttpsTransport:
+    """HTTPS to the one CP origin: CA verified, SPKI PINNED, no redirects.
+
+    The same pins the deploy agent reads from the same root-owned config
+    (`cp_spki_sha256`) are mandatory here: the dispatch materials (parameter
+    values) and the host's presented documents cross this channel, so it gets the
+    transport protection the agent's channel has, not just the signed answers.
+    The pin is checked on the connected socket BEFORE a byte of the request is
+    sent; a mismatch is `cp_unreachable`, never a retry on another path.
+    `http.client` follows no redirects, so a 3xx is an unsigned answer and is
+    judged (and refused) by the contract.
+    """
 
     def __init__(
-        self, base_url: str, *, ca_file: str | None, timeout: float = 30.0
+        self,
+        base_url: str,
+        *,
+        spki_pins: Sequence[str],
+        ca_file: str | None,
+        timeout: float = 30.0,
     ) -> None:
-        if not base_url.startswith("https://") or base_url.endswith("/"):
+        parsed = urlparse(base_url)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or base_url.endswith("/")
+            or parsed.path
+            or parsed.query
+        ):
             raise ValueError("the target API is reached over https, no trailing slash")
-        context = ssl.create_default_context(cafile=ca_file)
-        self._base = base_url
+        pins = frozenset(spki_pins)
+        if not pins or not all(_SPKI_PIN.fullmatch(pin) for pin in pins):
+            raise ValueError("the target API needs at least one sha256 SPKI pin")
+        self._host = parsed.hostname
+        self._port = parsed.port or 443
+        self._pins = pins
         self._timeout = timeout
-        self._opener = urllib.request.build_opener(
-            urllib.request.HTTPSHandler(context=context), _NoRedirect
-        )
+        self._context = ssl.create_default_context(cafile=ca_file)
+        self._context.minimum_version = ssl.TLSVersion.TLSv1_2
 
     def request(
         self,
@@ -148,23 +186,34 @@ class UrllibTransport:
         headers: Sequence[tuple[str, str]],
         body: bytes,
     ) -> TransportResponse:
-        # S310's premise is a URL of unknown provenance: the scheme is fixed to
-        # https in `__init__` and the path is built by `contract.target_path`.
-        req = urllib.request.Request(  # noqa: S310
-            self._base + path,
-            data=body if method == "POST" else None,
-            method=method,
-            headers=dict(headers),
+        connection = http.client.HTTPSConnection(
+            self._host, self._port, timeout=self._timeout, context=self._context
         )
         try:
-            with self._opener.open(req, timeout=self._timeout) as response:
-                return TransportResponse(
-                    response.status, list(response.headers.items()), response.read()
-                )
-        except urllib.error.HTTPError as error:
-            return TransportResponse(
-                error.code, list(error.headers.items()), error.read()
+            connection.connect()
+            sock = connection.sock
+            der = (
+                sock.getpeercert(binary_form=True)
+                if isinstance(sock, ssl.SSLSocket)
+                else None
             )
+            if der is None or spki_sha256(der) not in self._pins:
+                raise OSError("the CP's key is not the pinned key")
+            connection.request(
+                method,
+                path,
+                body=body if method == "POST" else None,
+                headers=dict(headers),
+            )
+            answer = connection.getresponse()
+            data = answer.read(_MAX_RESPONSE + 1)
+            if len(data) > _MAX_RESPONSE:
+                raise OSError("the answer exceeds the size bound")
+            return TransportResponse(answer.status, list(answer.getheaders()), data)
+        except http.client.HTTPException as error:
+            raise OSError("the CP answered malformed HTTP") from error
+        finally:
+            connection.close()
 
 
 def load_pop_seed(environ: Mapping[str, str]) -> bytes:

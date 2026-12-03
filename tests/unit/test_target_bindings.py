@@ -209,6 +209,7 @@ class FakeClient:
         self.signed = NOW
         self.time_error: Exception | None = None
         self.committed: Any = {"marker": 1}
+        self.consume_answer: Mapping[str, Any] = {"committed": {"ok": True}}
 
     def resolve(self, request: Mapping[str, object]) -> Mapping[str, Any]:
         self.calls.append(("resolve", dict(request)))
@@ -225,7 +226,7 @@ class FakeClient:
         self.calls.append(("consume", dict(request)))
         if self.consume_error:
             raise self.consume_error
-        return {"committed": {"ok": True}}
+        return self.consume_answer
 
     def materials(self) -> Mapping[str, Any]:
         self.calls.append(("materials", None))
@@ -275,6 +276,7 @@ class Rig:
         }
         self.config_doc = (
             f'cp_url = "https://cp.example.test"\ntarget_ref = "{TARGET}"\n'
+            f'cp_spki_sha256 = ["{"ab" * 32}"]\n'
             'credential_id = "cred-1"\n'
             'cp_response_public_keys_b64url = ["'
             + c.b64u_encode(bytes(range(32)))
@@ -457,6 +459,7 @@ def test_the_agent_config_yields_only_the_named_facts(rig: Rig) -> None:
     assert config.credential_id == "cred-1"
     assert len(config.response_keys_b64u) == 1
     assert config.ca_file is None
+    assert config.spki_pins == ("ab" * 32,)
     assert not hasattr(config, "argv")
 
 
@@ -467,6 +470,9 @@ def test_the_agent_config_yields_only_the_named_facts(rig: Rig) -> None:
         lambda d: d.replace("credential_id", "cred"),
         lambda d: d.replace("cp_response_public_keys_b64url", "keys"),
         lambda d: d + 'cp_ca_file = ""\n',
+        lambda d: d.replace("cp_spki_sha256", "cp_spki"),
+        lambda d: d.replace('"' + "ab" * 32 + '"', '"AB"'),
+        lambda d: d.replace('["' + "ab" * 32 + '"]', "[]"),
         lambda d: d.replace('["', '["x", "y", "z", "').replace('"x"', '"x"'),
     ],
 )
@@ -1084,3 +1090,247 @@ def test_the_default_check_is_a19s_v2_check_and_replays_the_vectors() -> None:
         with pytest.raises(c.TargetApiError) as caught:
             tp._materials_check_v2()(row["document"])
         assert caught.value.code == row["code"], row["reason"]
+
+
+# ── run_job (Foundation's operator-job entry point; H2) ─────────────────────
+
+
+class _Req:
+    """Foundation's `RunJobConsumptionRequest`, as the operator job builds it."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.dispatch_id = ATTEMPT
+        self.job = "import"
+        self.target = TARGET
+        self.authorization_material_json = b'{"a":1}'
+        self.dispatch_material_json = b'{"d":1}'
+        self.__dict__.update(kwargs)
+
+
+def _job_answer(**override: Any) -> dict[str, Any]:
+    answer = {
+        **_answer(operation="run_job"),
+        "operation": "run_job",
+        "dispatched_job": {"name": "import"},
+        "image": {
+            "planned_repository": "registry.example.test/erp",
+            "planned_digest": "sha256:" + "a" * 64,
+            "source": "present",
+        },
+        "job_binding_names": ["IMPORT_TOKEN"],
+        "secrets_namespace": "erp",
+        "descriptor_digest": "sha256:" + "b" * 64,
+    }
+    answer.update(override)
+    return answer
+
+
+def _receipt(**override: Any) -> dict[str, Any]:
+    context = tp.ResolvedContext.parse(_job_answer())
+    receipt = {
+        **context.control_facts(),
+        "dispatch_id": ATTEMPT,
+        "execution_plan_digest": "sha256:" + "7" * 64,
+        "target_id": 7,  # Control's own type; compared as text
+    }
+    receipt.update(override)
+    return receipt
+
+
+@pytest.fixture
+def job(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Rig, tp.TargetAuthorityProvider]:
+    rig.client.resolve_answers = [_job_answer()]
+    rig.receipt = _receipt()  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        tp._LazyAttester,
+        "attest_pair",
+        lambda self, **kw: rig.receipt,  # type: ignore[attr-defined]
+    )
+    return rig, tp.TargetAuthorityProvider(rig.runtime())
+
+
+def _resolve_job(authority: tp.TargetAuthorityProvider) -> Mapping[str, Any]:
+    return authority.resolve_run_job(
+        authorization_material={"a": 1}, dispatch_material={"d": 1}, target=TARGET
+    )
+
+
+def test_resolve_run_job_returns_exactly_the_seven_keys_foundation_reads(
+    job: Any,
+) -> None:
+    rig, authority = job
+    resolved = _resolve_job(authority)
+    assert tuple(resolved) == tp.RUN_JOB_RESOLVED_KEYS
+    assert resolved["operation"] == "run_job" and resolved["dispatch_id"] == ATTEMPT
+    assert resolved["dispatched_job"] == {"name": "import"}
+    assert rig.client.calls[0][0] == "resolve"
+    # the same resolve request a deploy sends: no new route, no new body
+    assert set(rig.client.calls[0][1]) == {"dispatch_id", "presentation"}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _job_answer(operation="deploy"),
+        {k: v for k, v in _job_answer().items() if k != "dispatched_job"},
+        {k: v for k, v in _job_answer().items() if k != "descriptor_digest"},
+        {k: v for k, v in _job_answer().items() if k != "image"},
+    ],
+)
+def test_resolve_run_job_refuses_an_incomplete_or_other_operation(
+    job: Any, answer: dict[str, Any]
+) -> None:
+    rig, authority = job
+    rig.client.resolve_answers = [answer]
+    with pytest.raises(FoundationBindingsUnavailable) as caught:
+        _resolve_job(authority)
+    assert caught.value.code is TargetRefusal.CONTROL_CONTEXT_REJECTED
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        {"dispatch_id": "other"},
+        {"target_ref": "dotmac-erp-v2/production/host-b"},
+        {"plan_id": "plan-2"},
+        {"execution_sequence": 9},
+    ],
+)
+def test_a_pair_that_disagrees_with_the_signed_context_is_refused(
+    job: Any, mutation: dict[str, Any]
+) -> None:
+    rig, authority = job
+    rig.receipt = _receipt(**mutation)
+    with pytest.raises(FoundationBindingsUnavailable) as caught:
+        _resolve_job(authority)
+    assert caught.value.code is TargetRefusal.CONTROL_CONTEXT_REJECTED
+
+
+def test_a_target_other_than_the_receipts_is_refused(job: Any) -> None:
+    _, authority = job
+    with pytest.raises(FoundationBindingsUnavailable):
+        authority.resolve_run_job(
+            authorization_material={}, dispatch_material={}, target="elsewhere"
+        )
+
+
+def test_control_refusing_the_pair_is_typed_and_value_free(
+    job: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, authority = job
+
+    def refuse(self: Any, **kw: Any) -> Any:
+        raise RuntimeError("secret detail hunter2")
+
+    monkeypatch.setattr(tp._LazyAttester, "attest_pair", refuse)
+    with pytest.raises(FoundationBindingsUnavailable) as caught:
+        _resolve_job(authority)
+    assert "hunter2" not in str(caught.value)
+    assert caught.value.code is TargetRefusal.CONTROL_SECURITY_REFUSED
+
+
+def test_consume_run_job_carries_the_pair_and_returns_the_lease_deadline(
+    job: Any,
+) -> None:
+    rig, authority = job
+    rig.client.consume_answer = {
+        "committed": {"ok": 1},
+        "lease_expires_at": 1_790_000_000,
+    }
+    assert authority.consume_run_job(request=_Req()) == {
+        "lease_expires_at": 1_790_000_000
+    }
+    verb, body = rig.client.calls[-1]
+    assert verb == "consume"
+    assert set(body) == {
+        "dispatch_id",
+        "resolution_id",
+        "lease_id",
+        "authorization_material_json",
+        "dispatch_material_json",
+        "expected_execution_plan_digest",
+        "control_consumption_ref",
+        "expected_context",
+        "presented",
+    }
+    assert set(body["presented"]) == {"presentation", "candidate", "installed"}
+    assert body["expected_execution_plan_digest"] == "sha256:" + "7" * 64
+    assert body["expected_context"]["operation"] == "run_job"
+    assert body["control_consumption_ref"] == f"control-dispatch:{ATTEMPT}"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"committed": {}},
+        {"lease_expires_at": "9"},
+        {"lease_expires_at": True},
+        {"lease_expires_at": 0},
+    ],
+)
+def test_a_consume_answer_without_an_integer_lease_deadline_refuses(
+    job: Any, answer: dict[str, Any]
+) -> None:
+    rig, authority = job
+    rig.client.consume_answer = answer
+    with pytest.raises(FoundationBindingsUnavailable):
+        authority.consume_run_job(request=_Req())
+
+
+def test_a_409_already_consumed_carries_status_409_for_the_operator_job(
+    job: Any,
+) -> None:
+    rig, authority = job
+    rig.client.consume_error = AlreadyConsumedError({"m": 1})
+    with pytest.raises(FoundationBindingsUnavailable) as caught:
+        authority.consume_run_job(request=_Req())
+    assert getattr(caught.value, "status", None) == 409
+    assert caught.value.code is TargetRefusal.DISPATCH_ALREADY_CONSUMED
+
+
+def test_consume_run_job_refuses_a_job_for_another_dispatch_or_target(job: Any) -> None:
+    rig, authority = job
+    for request in (_Req(dispatch_id="other"), _Req(target="elsewhere")):
+        with pytest.raises(FoundationBindingsUnavailable):
+            authority.consume_run_job(request=request)
+    assert all(call[0] != "consume" for call in rig.client.calls)
+
+
+def test_consume_run_job_refuses_non_json_material(job: Any) -> None:
+    _, authority = job
+    with pytest.raises(FoundationBindingsUnavailable):
+        authority.consume_run_job(request=_Req(authorization_material_json=b"not json"))
+
+
+def test_the_provider_still_satisfies_foundations_operator_job_protocol(
+    job: Any,
+) -> None:
+    _, authority = job
+    for method in ("resolve_run_job", "consume_run_job"):
+        assert callable(getattr(authority, method))
+
+
+# ── M8: the host-facts file is enrolment evidence ──────────────────────────
+
+
+def test_a_host_facts_file_the_agent_could_rewrite_is_refused(rig: Rig) -> None:
+    path = rig.env["EXECUTION_CONTEXT_MATERIALS"]
+    os.chmod(path, 0o664)
+    with pytest.raises(FoundationBindingsUnavailable):
+        tp.TargetAuthorityProvider(rig.runtime()).observe()
+    os.chmod(path, 0o602)  # noqa: S103 - the refusal under test
+    with pytest.raises(FoundationBindingsUnavailable):
+        tp.host_facts_source(path, owner_uid=UID)()
+    os.chmod(path, 0o600)
+    with pytest.raises(FoundationBindingsUnavailable):
+        tp.host_facts_source(path, owner_uid=UID + 1)()
+    assert tp.host_facts_source(path, owner_uid=UID)().host_id == "host-a"
+
+
+def test_the_host_facts_default_owner_is_root(rig: Rig) -> None:
+    if UID == 0:
+        pytest.skip("running as root")
+    with pytest.raises(FoundationBindingsUnavailable):
+        tp.host_facts_source(rig.env["EXECUTION_CONTEXT_MATERIALS"])()
