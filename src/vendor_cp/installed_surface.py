@@ -250,6 +250,9 @@ BASELINE: Final[dict[tuple[str, str], tuple[str, ...]]] = {
     ("python_scripts", ".github/workflows/kernel-lock.yml"): (
         "python scripts/kernel_lock.py",
     ),
+    ("python_scripts", ".github/workflows/production-image.yml"): (
+        "python3 -I scripts/bindings_wheel.py",
+    ),
     ("python_scripts", "tests/architecture/test_kernel_lock_workflow.py"): (
         'python scripts/kernel_lock.py"',
     ),
@@ -351,6 +354,14 @@ BASELINE_REASONS: Final[dict[str, str]] = {
         "Builds the remote leg's argument vector for the workflow above. It is "
         "the same debt seen from the sending side and retires in the same "
         "change; separating them would let one survive the other."
+    ),
+    ".github/workflows/production-image.yml": (
+        "`bindings_wheel.py` runs in the image workflow's post-publication job, on "
+        "the hosted runner's checkout, to record the bindings wheel and prove its "
+        "import closure. It is build-time only: it is not in the wheel or the "
+        "image, and no target, operator or deployment ever invokes it. Held at "
+        "exactly one occurrence. Retires when the record step moves into an "
+        "installed command."
     ),
     ".github/workflows/engineering-standards.yml": (
         "`check_governance_pin.py` is stdlib-only and imports nothing from this "
