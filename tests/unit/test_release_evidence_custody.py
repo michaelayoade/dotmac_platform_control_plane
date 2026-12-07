@@ -220,3 +220,31 @@ def test_the_verb_refuses_without_custody_before_the_database_or_gh(
     with pytest.raises(Refusal) as caught:
         commands.release_sign_evidence(args)
     assert "custody_not_configured" in caught.value.message
+
+
+def test_a_signature_from_another_key_is_refused_before_it_leaves_custody(
+    tmp_path: Path, stub: Any, control: None
+) -> None:
+    """N4: the config names a key whose signature the pinned identity does not
+    verify (here the stub's dispatch key, as when an a2-role token is piped)."""
+    path = _config(tmp_path, stub, release_evidence_key="disp-key")
+    config = transit.load_evidence_config(path)
+    _, sign = transit.build_evidence_signer(
+        config, b"s.TESTONLYtoken1234567890", owner_uid=os.getuid()
+    )
+    with pytest.raises(FoundationBindingsUnavailable) as caught:
+        sign(b"canonical-document")
+    assert "does not verify" in str(caught.value)
+    assert len(stub.requests) == 1  # it signed, and the result was refused
+
+
+def test_a_signature_that_verifies_is_returned_unchanged(
+    tmp_path: Path, stub: Any, control: None
+) -> None:
+    config = transit.load_evidence_config(_config(tmp_path, stub))
+    _, sign = transit.build_evidence_signer(
+        config, b"s.TESTONLYtoken1234567890", owner_uid=os.getuid()
+    )
+    raw = sign(b"another-document")
+    assert len(raw) == 64
+    stub.keys["ev-key"].public_key().verify(raw, b"another-document")

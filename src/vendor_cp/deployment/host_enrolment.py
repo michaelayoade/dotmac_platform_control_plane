@@ -163,12 +163,29 @@ class ChallengeStore:
             raise HostEnrolmentRefused("challenge-id-invalid")
         return os.path.join(self._dir, f"{kind}-{challenge_id}.json")
 
+    def _sweep(self, now: datetime) -> None:
+        """Remove spent (`.used`) and long-expired challenge files (R3b N9).
+
+        Anything older than an hour is useless: a live challenge lives 10 minutes.
+        Only names this store writes are touched.
+        """
+        cutoff = now.timestamp() - 3600
+        pattern = re.compile(r"[a-z-]+-[0-9a-f]{32}\.json(\.used)?")
+        for name in os.listdir(self._dir):
+            path = os.path.join(self._dir, name)
+            try:
+                if pattern.fullmatch(name) and os.lstat(path).st_mtime < cutoff:
+                    os.unlink(path)
+            except OSError:
+                continue
+
     def issue(
         self, kind: str, document: Mapping[str, Any], *, now: datetime | None = None
     ) -> tuple[str, datetime]:
         import json
 
         moment = now or datetime.now(UTC)
+        self._sweep(moment)
         challenge_id = os.urandom(16).hex()
         expires = moment + CHALLENGE_TTL
         body = dict(document) | {

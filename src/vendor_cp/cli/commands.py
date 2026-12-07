@@ -1486,18 +1486,19 @@ def deployment_enrol_target_credential(args: argparse.Namespace) -> Result:
 
 
 def deployment_possession_challenge(args: argparse.Namespace) -> Result:
-    from vendor_cp.deployment.host_enrolment import (
-        ChallengeStore,
-        issue_possession_challenge,
-    )
+    from vendor_cp.deployment import host_enrolment as he
 
+    # The named wrapper the owner table declares for this verb.
+    issue = {
+        "presentation": he.issue_presentation_challenge,
+        "target": he.issue_target_challenge,
+    }[args.kind]
     with platform_db() as db:
         data = _enrolment(
-            lambda: issue_possession_challenge(
+            lambda: issue(
                 db,
-                ChallengeStore(args.challenge_dir),
+                he.ChallengeStore(args.challenge_dir),
                 credential_id=UUID(args.enrolment_id),
-                kind=args.kind,
             )
         )
     return Result(
@@ -1508,11 +1509,13 @@ def deployment_possession_challenge(args: argparse.Namespace) -> Result:
 
 
 def deployment_activate_by_possession(args: argparse.Namespace) -> Result:
-    from vendor_cp.deployment.host_enrolment import (
-        ChallengeStore,
-        activate_credential_by_possession,
-    )
+    from vendor_cp.deployment import host_enrolment as he
 
+    # The named wrapper the owner table declares for this verb.
+    activate = {
+        "presentation": he.activate_presentation_key,
+        "target": he.activate_target_credential,
+    }[args.kind]
     try:
         response = json.loads(
             read_bytes(args.response_file, what="possession response")
@@ -1521,12 +1524,11 @@ def deployment_activate_by_possession(args: argparse.Namespace) -> Result:
         raise refuse("usage.invalid_argument", "the response is not JSON") from None
     with platform_db() as db:
         data = _enrolment(
-            lambda: activate_credential_by_possession(
+            lambda: activate(
                 db,
-                ChallengeStore(args.challenge_dir),
+                he.ChallengeStore(args.challenge_dir),
                 command_id=args.command_id,
                 credential_id=UUID(args.enrolment_id),
-                kind=args.kind,
                 challenge_id=args.challenge_id,
                 response=response,
             )

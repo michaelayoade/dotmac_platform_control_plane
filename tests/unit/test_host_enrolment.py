@@ -483,3 +483,23 @@ def test_the_target_credential_goes_to_control_enrol_credential(
             key_id="k-1",
             public_key_b64url="zRSzf5VulTGU_3-3Oz2B3MVh1hp1OAlLfD4aZD7l86o",
         )
+
+
+def test_spent_and_stale_challenge_files_are_swept_on_the_next_issue(
+    store: he.ChallengeStore, tmp_path: Any
+) -> None:
+    import os
+
+    directory = tmp_path / "challenges"
+    first = he.issue_attester_challenge(store, host_id="seabone-1", now=NOW)
+    store.take("attester", first["challenge_id"], now=NOW)  # leaves a .used file
+    fresh = he.issue_attester_challenge(store, host_id="seabone-1", now=NOW)
+    names = set(os.listdir(directory))
+    old = NOW.timestamp() - 7200
+    for name in names:
+        os.utime(directory / name, (old, old))
+    he.issue_attester_challenge(store, host_id="seabone-1", now=NOW)
+    left = set(os.listdir(directory))
+    assert not any(name.endswith(".used") for name in left)
+    assert f"attester-{fresh['challenge_id']}.json" not in left
+    assert len(left) == 1  # only the challenge just issued
