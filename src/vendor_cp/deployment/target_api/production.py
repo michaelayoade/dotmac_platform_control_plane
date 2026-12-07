@@ -795,6 +795,17 @@ def reconcile_marker_digest(view: Any) -> str:
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
+def _window(binding: Mapping[str, Any], name: str) -> int:
+    """A plan's lease seconds, or 0.
+
+    A snapshot without a usable window is NOT given a default: 0 is outside every
+    bound, so `lease_bounds` refuses the plan (`plan_not_leasable`), explicitly,
+    instead of a None path.
+    """
+    value = binding.get(name)
+    return value if type(value) is int else 0
+
+
 class ProductionLeasePort:
     """5c's `LeasePort` over Control's stored plan and `reconcile_marker`.
 
@@ -820,11 +831,12 @@ class ProductionLeasePort:
             binding = (row.plan.snapshot or {}).get("deploy_binding")
             if not isinstance(binding, Mapping):
                 return None
+
             return LeasePlan(
                 operation=_operation(row.plan),
                 dispatched_job=binding.get("dispatched_job"),
-                lease_ttl_seconds=binding.get("lease_ttl_seconds"),
-                lease_max_seconds=binding.get("lease_max_seconds"),
+                lease_ttl_seconds=_window(binding, "lease_ttl_seconds"),
+                lease_max_seconds=_window(binding, "lease_max_seconds"),
             )
         return None
 

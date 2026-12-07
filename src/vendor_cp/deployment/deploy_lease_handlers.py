@@ -10,10 +10,10 @@ routes and delegates every other route to the handlers it wraps (5b's
     POST lease/release   {"lease_id", "host_mutated"}     -> {"released", "replay"}
     GET  lease/standing                                    -> {"standing"}
 
-(architect ruling Q-c/4; Control's `target_api_v2` is the authority once it lands.
-`lease/renew` is a `target_api_v2` route, not one of v1's `target_api.ENDPOINTS` that
-the router's `check_request` admits, so it stays unreachable through the router until
-Control's request check admits the v2 table; the handler below is ready for it.)
+(architect ruling Q-c/4; Control's `target_api_v2` is the authority. `lease/renew` is
+a v2 route: Control a19's `check_request` admits it, so it is reachable through the
+router (tested, `test_a_signed_lease_renew_reaches_the_handler_through_the_router`,
+gated on a19); below a19 the request check refuses it and it stays unreachable.)
 
 Covers-in-consume is NOT a route here: 5b's consume calls
 `ConsumptionBackend.covers_lease` at step 4 of the atomic consume, and

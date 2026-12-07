@@ -314,6 +314,11 @@ class ConsumptionService:
     ) -> HandlerResult:
         try:
             request = _request(payload)
+            if "resolution_id" in request:
+                # the discriminator the backend uses to tell a consume body from
+                # a resolve body: `/resolve` is the resolve route, so a consume
+                # shape sent here is refused rather than answered
+                raise ConsumptionRefused("bad_request", 400)
             resolution = self._backend.resolve(
                 db, request=request, store_now=call.store_now
             )

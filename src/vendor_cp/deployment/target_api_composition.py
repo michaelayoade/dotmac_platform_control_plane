@@ -36,7 +36,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import import_module
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -185,7 +185,7 @@ def _platform_sessions(env: Mapping[str, str]) -> Sessions:
         platform_pool_size=PLATFORM_POOL_SIZE,
         platform_max_overflow=PLATFORM_POOL_OVERFLOW,
     )
-    return runtime.platform_session  # type: ignore[no-any-return]
+    return cast(Sessions, runtime.platform_session)
 
 
 def compose_target_api(

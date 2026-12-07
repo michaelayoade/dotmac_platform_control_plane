@@ -208,7 +208,12 @@ def test_each_unconfigured_part_answers_a_signed_503_naming_itself(
             expected.pop(("GET", "materials"))  # a19 present: serves `/2`
         for (method, route), code in expected.items():
             body = (
-                b'{"dispatch_id":"dispatch-0001","resolution_id":"r","lease_id":"l"}'
+                b'{"dispatch_id":"dispatch-0001","presentation":{}}'
+                if route == "resolve"
+                else (
+                    b'{"dispatch_id":"dispatch-0001","resolution_id":"r",'
+                    b'"lease_id":"l"}'
+                )
                 if method == "POST"
                 else b""
             )
@@ -379,3 +384,46 @@ def test_the_second_pool_is_bounded_and_platform_only(
     # the unused app-side engine is pinned to one connection and never touched
     assert seen["pool_size"] + seen["max_overflow"] == 1
     assert seen["database_url"] == seen["platform_database_url"]
+
+
+# ── lease/renew through CP's REAL router (R3b N10) ──────────────────────────
+
+
+def test_a_signed_lease_renew_reaches_the_handler_through_the_router() -> None:
+    """GATED on Control a19: its `check_request` admits `lease/renew`; a18's does
+    not (the route is then unreachable, which is why this skips below a19)."""
+    pytest.importorskip(
+        "dotmac_deployment_control.target_api_v3",
+        reason="Control a19 admits lease/renew in check_request; a18 does not",
+    )
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from vendor_cp.deployment.deploy_lease_handlers import LeaseHandlers
+    from vendor_cp.deployment.target_api.handlers import NotImplementedHandlers
+
+    seen: list[tuple[str, str]] = []
+
+    class _Store:
+        def renew(self, *, lease_id: str, dispatch_run: str) -> Any:
+            seen.append((lease_id, dispatch_run))
+            return SimpleNamespace(granted_seconds=300)
+
+    @contextmanager
+    def stores(_db: Any) -> Iterator[_Store]:
+        yield _Store()
+
+    from target_api_support import build_runtime
+
+    runtime = build_runtime(
+        directory=StaticDirectory(record(public_key_b64u=_POP_PUB)),
+        response_seed=b64u(bytes(range(100, 132))),
+        handlers=LeaseHandlers(inner=NotImplementedHandlers(), stores=stores),
+    )
+    lease = "55555555-5555-4555-8555-555555555555"
+    body = f'{{"lease_id":"{lease}","dispatch_run":"dispatch-0001"}}'.encode()
+    response = _call(_client(runtime), "POST", "lease/renew", body)
+    assert response.status_code == 200, response.json()
+    assert response.json()["ttl_seconds"] == 300
+    assert seen == [(lease, f"{TARGET}#dispatch-0001")]
+    assert c.H_RESPONSE_SIGNATURE in response.headers

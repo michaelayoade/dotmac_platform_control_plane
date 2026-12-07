@@ -1348,3 +1348,41 @@ def test_the_answers_carry_exactly_the_specified_top_level_keys(
         assert consumed.body["lease_expires_at"] >= 1
     replay = service.consume(_call(), db, CONSUME_BODY)
     assert (replay.status, replay.body["error"]) == (409, "already_consumed")
+
+
+@pytest.mark.parametrize("missing", ["lease_ttl_seconds", "lease_max_seconds"])
+def test_a_snapshot_without_a_lease_window_is_refused_not_defaulted(
+    db: Session, missing: str
+) -> None:
+    from vendor_cp.deployment.deploy_lease import LeasePlanRefused, lease_bounds
+
+    attempt = _seed(db, attempt_id=UUID(DISPATCH))
+    row = db.query(DeploymentPlan).one()
+    snapshot = dict(row.snapshot)
+    binding = dict(snapshot["deploy_binding"])
+    del binding[missing]
+    snapshot["deploy_binding"] = binding
+    row.snapshot = snapshot
+    db.flush()
+    plan = ProductionLeasePort(FakeOps(attempt, []).build()).plan_for(
+        db, target_ref=TARGET, dispatch_id=DISPATCH, at=NOW
+    )
+    assert plan is not None
+    with pytest.raises(LeasePlanRefused):
+        lease_bounds(
+            operation=plan.operation,
+            dispatched_job=plan.dispatched_job,
+            lease_ttl_seconds=plan.lease_ttl_seconds,
+            lease_max_seconds=plan.lease_max_seconds,
+        )
+
+
+def test_the_resolve_route_refuses_a_full_consume_body(db: Session) -> None:
+    """R3b N7: `/resolve` is the resolve route; a consume-shaped body is refused
+    before any Control call (it used to be accepted and answered)."""
+    attempt = _seed(db, attempt_id=UUID(DISPATCH))
+    log: list[str] = []
+    service, _ = _service(FakeOps(attempt, log), FakeLeaseStore(log))
+    result = service.resolve(_call(), db, dict(CONSUME_BODY))
+    assert (result.status, result.body) == (400, {"error": "bad_request"})
+    assert log == []
