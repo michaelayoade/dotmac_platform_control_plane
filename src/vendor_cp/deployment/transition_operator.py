@@ -398,6 +398,7 @@ class RuntimeReadinessPhase(StrEnum):
     CONTAINERS_VERIFY = "containers_verify"
     LOOPBACK_READY = "loopback_ready"
     LEDGER_VERIFY = "ledger_verify"
+    RESTART_POLICY = "restart_policy"
 
 
 class TransitionOperatorRefused(Exception):

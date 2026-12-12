@@ -100,7 +100,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(host, "_bound", lambda *a: None)
     monkeypatch.setattr(host, "_strict", lambda *a: None)
     monkeypatch.setattr(host, "_evidence", lambda *a: b"{}")
-    monkeypatch.setattr(host, "_run", lambda *a, **k: "")
+    state.up_calls = []
+    monkeypatch.setattr(host, "_run", lambda *a, **k: state.up_calls.append(a) or "")
 
     def specification():
         return {
@@ -168,7 +169,7 @@ def test_only_containers_it_changed_are_touched(world):
     assert touched == {IDS["app"]}
 
 
-def test_ops_container_policy_is_restored_never_for_non_runtime_roles(world):
+def test_ops_container_is_never_restored_only_app_and_relay_are(world):
     world.host.stop_and_drain_writers(world.request, "n" * 64)
     world.argv.clear()
     world.host.full_ready(world.request, "n" * 64)
@@ -190,7 +191,9 @@ def test_fail_closed_never_restores_the_policy(world, monkeypatch):
     world.host.stop_and_drain_writers(world.request, "n" * 64)
     world.argv.clear()
     calls = []
-    monkeypatch.setattr(world.host, "_restore_restart_policy", calls.append)
+    monkeypatch.setattr(
+        world.host, "_restore_restart_policy", lambda *a: calls.append(a)
+    )
     monkeypatch.setattr(world.host, "_maintenance", lambda: None)
 
     def refuse(database):
@@ -232,10 +235,75 @@ def test_non_hex_container_id_is_refused_before_any_restore(world, monkeypatch):
     assert updates(world) == []
 
 
-def test_fresh_process_restores_containers_observed_at_no(world):
-    # Post-ACL recovery: a previous process stopped the writers at "no".
+def test_continuation_flow_restores_containers_found_at_no(world):
+    # Committed continuation / failed-candidate recovery
+    # (_continuation_admission) never drains in this process: an earlier
+    # process left the writers stopped at "no".
     world.policy.update(app="no", relay="no")
     world.host.full_ready(world.request, "n" * 64)
     assert world.policy["app"] == world.policy["relay"] == "unless-stopped"
     assert world.policy["ops"] == "unless-stopped"
     assert {a[2] for a in updates(world)} == {IDS["app"], IDS["relay"]}
+
+
+def test_failed_restore_reports_the_restart_policy_phase(world):
+    world.host.stop_and_drain_writers(world.request, "n" * 64)
+    world.readback_override = "no"
+    with pytest.raises(ContractError, match="restart_policy_not_restored"):
+        world.host.full_ready(world.request, "n" * 64)
+    assert world.host.runtime_phase is module.RuntimeReadinessPhase.RESTART_POLICY
+
+
+def test_partial_restore_is_loud_and_leaves_the_rest_for_recovery(world, monkeypatch):
+    world.host.stop_and_drain_writers(world.request, "n" * 64)
+    real = world.host._docker
+
+    def flaky(*argv, stdin=None):
+        if (
+            argv[0] == "update"
+            and argv[2] == IDS["relay"]
+            and argv[1] != "--restart=no"
+        ):
+            raise ContractError("transition_host_command_failed")
+        return real(*argv, stdin=stdin)
+
+    monkeypatch.setattr(world.host, "_docker", flaky)
+    with pytest.raises(ContractError, match="transition_host_command_failed"):
+        world.host.full_ready(world.request, "n" * 64)
+    assert world.policy["app"] == "unless-stopped"
+    assert world.policy["relay"] == "no"
+    assert world.host.runtime_phase is module.RuntimeReadinessPhase.RESTART_POLICY
+
+
+def test_unsupported_declared_policy_refuses_before_up_and_any_update(world):
+    world.declared = "on-failure:3"
+    world.policy.update(app="no", relay="no")
+    with pytest.raises(ContractError, match="restart_policy_unsupported"):
+        world.host.full_ready(world.request, "n" * 64)
+    assert updates(world) == []
+    assert world.up_calls == []
+
+
+def test_multiple_non_hex_ids_refuse_before_the_first_update(world, monkeypatch):
+    def bad(identifier):
+        return {
+            "Id": identifier,
+            "Config": {"Labels": {"com.docker.compose.service": identifier}},
+            "State": {"Running": True},
+            "HostConfig": {"RestartPolicy": {"Name": "no"}},
+        }
+
+    good = {
+        "Id": IDS["app"],
+        "Config": {"Labels": {"com.docker.compose.service": "app"}},
+        "State": {"Running": True},
+        "HostConfig": {"RestartPolicy": {"Name": "no"}},
+    }
+    # relay is non-hex; app is valid: nothing may be flipped.
+    relay = bad("relay")
+    relay["Id"] = "xyz"
+    monkeypatch.setattr(world.host, "_writers", lambda: [good, relay])
+    with pytest.raises(ContractError, match="writer_identity_invalid"):
+        world.host.full_ready(world.request, "n" * 64)
+    assert updates(world) == []
+    assert world.up_calls == []
