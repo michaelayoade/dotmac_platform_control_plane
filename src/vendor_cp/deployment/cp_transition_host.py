@@ -1407,7 +1407,8 @@ class ExistingCpTransitionHost:
             require(
                 not connection.execute(
                     text(
-                        "SELECT rolname FROM pg_roles WHERE left(rolname,8)='vcp_d16_'"
+                        "SELECT rolname FROM pg_roles WHERE "
+                        "left(rolname,8)='vcp_d16_'"
                     )
                 ).all(),
                 "committed_candidate_roles_present",
