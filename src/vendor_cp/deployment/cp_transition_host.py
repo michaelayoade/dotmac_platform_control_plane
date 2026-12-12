@@ -753,6 +753,9 @@ class ExistingCpTransitionHost:
             )
             self._post_acl_contexts[key] = post_acl_recovery_context
         self._post_acl_writers_stopped = False
+        # Containers whose restart policy stop_and_drain_writers set to "no".
+        # full_ready restores exactly these to the compose-declared policy.
+        self._restart_suppressed: set[str] = set()
         self._held_fence = held_fence
         self._committed_context = committed_context
         self._failed_candidate_context = failed_candidate_context
@@ -1404,8 +1407,7 @@ class ExistingCpTransitionHost:
             require(
                 not connection.execute(
                     text(
-                        "SELECT rolname FROM pg_roles WHERE "
-                        "left(rolname,8)='vcp_d16_'"
+                        "SELECT rolname FROM pg_roles WHERE left(rolname,8)='vcp_d16_'"
                     )
                 ).all(),
                 "committed_candidate_roles_present",
@@ -2306,6 +2308,7 @@ class ExistingCpTransitionHost:
         for info in self._writers():
             identifier = str(info["Id"])
             self._docker("update", "--restart=no", identifier)
+            self._restart_suppressed.add(identifier)
             self._docker("stop", "--time", "30", identifier)
         for info in self._writers():
             require(
@@ -3726,13 +3729,72 @@ class ExistingCpTransitionHost:
             "relay",
         )
         self._runtime_specification()
+        # A previous process may have stopped the writers (post-ACL recovery
+        # requires policy "no"), so the set also includes app/relay containers
+        # observed at "no" right now.
+        restore = self._restart_suppressed | self._writers_without_restart_policy()
         self._run(argv, env=self._runtime_environment())
         self._full_runtime(request)
+        # Only reached when the runtime is proved ready. fail_closed() never
+        # calls this: on a failed transition the writers must stay stopped with
+        # restart=no, so a Docker restart or reboot cannot revive them.
+        self._restore_restart_policy(restore)
         evidence = self._evidence(
             request, nonce, "full-ready", {"side": request["target"], "status": 200}
         )
         self.runtime_phase = None
         return evidence
+
+    def _writers_without_restart_policy(self) -> set[str]:
+        found: set[str] = set()
+        for info in self._writers():
+            labels = cast(
+                dict[str, str], cast(dict[str, object], info["Config"])["Labels"]
+            )
+            if labels.get("com.docker.compose.service") not in {"app", "relay"}:
+                continue
+            host_config = cast(dict[str, object], info.get("HostConfig", {}))
+            policy = cast(dict[str, object], host_config.get("RestartPolicy", {}))
+            if policy.get("Name") == "no":
+                found.add(str(info["Id"]))
+        return found
+
+    def _restore_restart_policy(self, identifiers: set[str]) -> None:
+        """Re-apply the compose-declared restart policy to what we set to "no".
+
+        The single source is the effective compose model (production file plus
+        overlay) via _runtime_specification(); nothing is hard-coded here.
+        Fixed argv, no shell, no --format templates.
+        """
+        if not identifiers:
+            return
+        specification = self._runtime_specification()
+        for info in self._writers():
+            identifier = str(info["Id"])
+            if identifier not in identifiers:
+                continue
+            labels = cast(
+                dict[str, str], cast(dict[str, object], info["Config"])["Labels"]
+            )
+            service = labels.get("com.docker.compose.service")
+            if service not in {"app", "relay"}:
+                continue
+            declared = specification["services"][service].get("restart")
+            if declared is None or declared == "no":
+                continue
+            require(
+                declared in {"unless-stopped", "always"}, "restart_policy_unsupported"
+            )
+            require(
+                re.fullmatch(r"[0-9a-f]{64}", identifier) is not None,
+                "writer_identity_invalid",
+            )
+            self._docker("update", f"--restart={declared}", identifier)
+            restored = self._container(identifier)
+            host_config = cast(dict[str, object], restored["HostConfig"])
+            policy = cast(dict[str, object], host_config["RestartPolicy"])
+            require(policy.get("Name") == declared, "restart_policy_not_restored")
+        self._restart_suppressed -= identifiers
 
     def _runtime_argv(self) -> tuple[str, ...]:
         config = self.config
