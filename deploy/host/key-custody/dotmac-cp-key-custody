@@ -1,0 +1,940 @@
+#!/usr/bin/python3.12
+"""Boot materialiser for the CP149 signing keys (option B2, finding G).
+
+Installed root:root 0555 at /usr/local/libexec/dotmac-cp-key-custody and run
+by dotmac-cp-key-custody.service before docker.service. Python stdlib only.
+
+Modes
+  --boot    write the two /run signing keys from the at-rest systemd-creds
+            copies, guard first, never create a directory at a key path.
+  --verify  read-only: compare the at-rest copies with the live /run copies.
+            Prints booleans and PUBLIC fingerprints only.
+
+Safety rules (design section 2.3): every path is walked with directory fds and
+O_NOFOLLOW; every subprocess argv is fixed and no shell is used; the
+plaintext seed only ever lives in memory and pipes; there is no network
+access; no private value is printed, logged or put in a status marker.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import dataclasses
+import errno
+import hashlib
+import hmac
+import json
+import os
+import re
+import resource
+import stat
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from typing import Any
+
+SCHEMA = "dotmac-cp-key-custody/1"
+STATUS_SCHEMA = "dotmac-cp-key-custody-status/1"
+PKCS8_ED25519_PREFIX = bytes.fromhex("302e020100300506032b657004220420")
+SECRET_LINE = re.compile(rb"\A[A-Za-z0-9_-]{43}\n\Z")
+CRED_NAME = re.compile(r"\Adotmac-cp\.(licence-signing|desired-state)\.v[0-9]{1,9}\Z")
+HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
+MAX_SMALL_FILE = 65536
+
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+FILE_RD = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+class Refused(Exception):
+    """A refusal with a stable, value-free state name."""
+
+    def __init__(self, state: str) -> None:
+        super().__init__(state)
+        self.state = state
+
+
+class Guarded(Exception):
+    """The at-rest copy cannot be used; the GUARD file stays in place."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclasses.dataclass(frozen=True)
+class KeyKind:
+    name: str  # also the at-rest basename and the custody.json key
+    path: str  # absolute key path (compose bind source)
+    parent_owner: str  # "key" (the app uid) or "root"
+    parent_mode: int
+    allowed_key_modes: tuple[int, ...]
+    needs_traverse: bool  # can the app uid walk to the key on the host?
+    has_identity: bool
+
+
+# Paths come from docker-compose.production.yml / docker-compose.keyless.yml.
+# They are constants so the GUARD can be written even when custody.json is
+# missing or corrupt.
+LICENCE = KeyKind(
+    "licence-signing",
+    "/run/secrets/dotmac/vendor-control-plane/licence-signing/primary.key",
+    "key",
+    0o700,
+    (0o400, 0o600),
+    True,
+    False,
+)
+DESIRED = KeyKind(
+    "desired-state",
+    "/run/secrets/dotmac/platform-cp/desired-state/primary.key",
+    "root",
+    0o700,
+    (0o600,),
+    False,
+    True,
+)
+KINDS = (LICENCE, DESIRED)  # licence first
+
+
+def parent_ids(cfg: Config, kind: KeyKind) -> tuple[int, int]:
+    if kind.parent_owner == "key":
+        return cfg.key_uid, cfg.key_gid
+    return cfg.root_uid, cfg.root_gid
+
+
+@dataclasses.dataclass(frozen=True)
+class Config:
+    root: str = "/"
+    at_rest_dir: str = "/var/lib/dotmac-cp-key-custody"
+    status_dir: str = "/run/dotmac-cp-key-custody"
+    docker_pid: str = "/run/docker.pid"
+    host_id_path: str = "/etc/dotmac-host-id"
+    expected_host_id: str = "vendor-cp-prod"
+    boot_id_path: str = "/proc/sys/kernel/random/boot_id"
+    creds_bin: str = "/usr/bin/systemd-creds"
+    openssl_bin: str = "/usr/bin/openssl"
+    python_bin: str = "/usr/bin/python3.12"
+    root_uid: int = 0
+    root_gid: int = 0
+    key_uid: int = 10001
+    key_gid: int = 10001
+    require_root: bool = True
+
+
+# --------------------------------------------------------------------------
+# subprocess boundary (fixed argv, no shell, no network)
+
+
+class Runner:
+    """The only place subprocesses are started."""
+
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+
+    def _run(self, argv: list[str], data: bytes) -> bytes:
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            argv,
+            input=data,
+            capture_output=True,
+            env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"},
+            close_fds=True,
+            shell=False,
+            timeout=20,
+            check=False,
+        )
+        if done.returncode != 0:
+            raise OSError("subprocess failed")
+        return done.stdout
+
+    def decrypt(self, name: str, blob: bytes) -> bytes:
+        # The ciphertext arrives on stdin (the bytes whose sha256 was checked),
+        # so there is no second path walk and no TOCTOU.
+        return self._run(
+            [self.cfg.creds_bin, "decrypt", f"--name={name}", "-", "-"], blob
+        )
+
+    def public_der(self, seed: bytes) -> bytes:
+        der = PKCS8_ED25519_PREFIX + seed
+        return self._run(
+            [
+                self.cfg.openssl_bin,
+                "pkey",
+                "-inform",
+                "DER",
+                "-pubout",
+                "-outform",
+                "DER",
+            ],
+            der,
+        )
+
+    def child_can_read(self, path: str, uid: int, gid: int) -> bool:
+        code = "import sys\nf=open(sys.argv[1],'rb')\nsys.exit(0 if f.read(1) else 1)\n"
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [self.cfg.python_bin, "-I", "-B", "-c", code, path],
+            capture_output=True,
+            env={"LC_ALL": "C"},
+            close_fds=True,
+            shell=False,
+            timeout=20,
+            check=False,
+            user=uid,
+            group=gid,
+            extra_groups=[],
+        )
+        return done.returncode == 0
+
+
+# --------------------------------------------------------------------------
+# dir-fd helpers
+
+
+def _parts(path: str) -> list[str]:
+    if not path.startswith("/") or "//" in path or (path.endswith("/") and path != "/"):
+        raise Refused("REFUSED_UNEXPECTED_PATH")
+    parts = [p for p in path.split("/") if p]
+    if any(p in (".", "..") for p in parts):
+        raise Refused("REFUSED_UNEXPECTED_PATH")
+    return parts
+
+
+def _lstat(dirfd: int, name: str) -> os.stat_result | None:
+    try:
+        return os.stat(name, dir_fd=dirfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _fsync_fd(fd: int) -> None:
+    os.fsync(fd)
+
+
+class Fs:
+    def __init__(self, cfg: Config, root_fd: int) -> None:
+        self.cfg = cfg
+        self.root_fd = root_fd
+
+    def walk(self, parts: list[str], *, create: bool = False) -> int:
+        """Open a directory chain from root. Ancestors must be root-owned, not
+        group/world-writable and not symlinks; missing ones are created as
+        root 0755 when `create`."""
+        cfg = self.cfg
+        fd = os.dup(self.root_fd)
+        try:
+            for part in parts:
+                try:
+                    nfd = os.open(part, DIR_FLAGS, dir_fd=fd)
+                except FileNotFoundError:
+                    if not create:
+                        raise
+                    os.mkdir(part, 0o755, dir_fd=fd)
+                    nfd = os.open(part, DIR_FLAGS, dir_fd=fd)
+                    os.fchown(nfd, cfg.root_uid, cfg.root_gid)
+                    os.fchmod(nfd, 0o755)
+                    os.fsync(fd)
+                except OSError as exc:
+                    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                        raise Refused("REFUSED_UNEXPECTED_ANCESTOR") from None
+                    raise
+                os.close(fd)
+                fd = nfd
+                info = os.fstat(fd)
+                if info.st_uid != cfg.root_uid or info.st_mode & 0o022:
+                    raise Refused("REFUSED_UNEXPECTED_ANCESTOR")
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def open_parent(self, path: str, *, create: bool = False) -> tuple[int, str]:
+        parts = _parts(path)
+        return self.walk(parts[:-1], create=create), parts[-1]
+
+    def open_key_parent(self, path: str) -> tuple[int, str]:
+        """Read-only open of a key's parent directory. Ancestors get the root
+        checks; the parent itself may be owned by the app uid (the caller
+        compares its exact metadata)."""
+        parts = _parts(path)
+        anc = self.walk(parts[:-2])
+        try:
+            return os.open(parts[-2], DIR_FLAGS, dir_fd=anc), parts[-1]
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise Refused("REFUSED_UNEXPECTED_PARENT") from None
+            raise
+        finally:
+            os.close(anc)
+
+    def read_small(self, dirfd: int, name: str) -> bytes:
+        fd = os.open(name, FILE_RD, dir_fd=dirfd)
+        try:
+            return os.read(fd, MAX_SMALL_FILE + 1)
+        finally:
+            os.close(fd)
+
+    def atomic_write(
+        self, dirfd: int, name: str, data: bytes, uid: int, gid: int, mode: int
+    ) -> None:
+        tmp = f".{name}.tmp"
+        stale = _lstat(dirfd, tmp)
+        if stale is not None:
+            if not stat.S_ISREG(stale.st_mode):
+                raise Refused("REFUSED_UNEXPECTED_TEMP")
+            os.unlink(tmp, dir_fd=dirfd)
+        fd = os.open(
+            tmp,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+            dir_fd=dirfd,
+        )
+        try:
+            try:
+                os.fchown(fd, uid, gid)
+                os.fchmod(fd, mode)
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view) :]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.rename(tmp, name, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+        except BaseException:
+            try:
+                os.unlink(tmp, dir_fd=dirfd)
+            except OSError:
+                pass
+            raise
+        os.fsync(dirfd)
+
+
+# --------------------------------------------------------------------------
+# custody.json and the at-rest copy
+
+
+@dataclasses.dataclass
+class Entry:
+    public_key: bytes
+    credential_name: str
+    cred_sha256: str
+    key_mode: int
+    identity: bytes | None
+
+
+def _b64u_decode(text: str, size: int) -> bytes:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", text):
+        raise ValueError("b64url")
+    raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    if len(raw) != size or base64.urlsafe_b64encode(raw).rstrip(b"=").decode() != text:
+        raise ValueError("b64url")
+    return raw
+
+
+def parse_custody(cfg: Config, raw: bytes) -> dict[str, Entry]:
+    try:
+        doc = json.loads(raw.decode())
+        if doc["schema"] != SCHEMA or not isinstance(doc["keys"], dict):
+            raise ValueError("schema")
+        out: dict[str, Entry] = {}
+        for kind in KINDS:
+            item = doc["keys"][kind.name]
+            target = item["target"]
+            parent = target["parent"]
+            mode = int(target["mode"], 8)
+            if (
+                target["path"] != kind.path
+                or target["uid"] != cfg.key_uid
+                or target["gid"] != cfg.key_gid
+                or mode not in kind.allowed_key_modes
+                or (parent["uid"], parent["gid"]) != parent_ids(cfg, kind)
+                or int(parent["mode"], 8) != kind.parent_mode
+            ):
+                raise ValueError("target")
+            name = item["credential_name"]
+            digest = item["cred_sha256"]
+            if (
+                not CRED_NAME.fullmatch(name)
+                or not name.startswith(f"dotmac-cp.{kind.name}.")
+                or not HEX64.fullmatch(digest)
+            ):
+                raise ValueError("credential")
+            identity = None
+            if kind.has_identity:
+                identity = base64.b64decode(item["identity_json_b64"], validate=True)
+                if not identity or len(identity) > MAX_SMALL_FILE:
+                    raise ValueError("identity")
+            out[kind.name] = Entry(
+                _b64u_decode(item["public_key_b64url"], 32),
+                name,
+                digest,
+                mode,
+                identity,
+            )
+        return out
+    except (KeyError, TypeError, ValueError, UnicodeError, AttributeError):
+        raise Guarded("CORRUPT") from None
+
+
+def _check_at_rest_file(info: os.stat_result, cfg: Config) -> None:
+    if not (
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid == cfg.root_uid
+        and info.st_gid == cfg.root_gid
+        and stat.S_IMODE(info.st_mode) == 0o400
+        and info.st_nlink == 1
+    ):
+        raise Guarded("CORRUPT")
+
+
+def open_at_rest(fs: Fs) -> int:
+    try:
+        fd = fs.walk(_parts(fs.cfg.at_rest_dir))
+    except (FileNotFoundError, Refused):
+        raise Guarded("MISSING_AT_REST") from None
+    info = os.fstat(fd)
+    if info.st_uid != fs.cfg.root_uid or info.st_mode & 0o077:
+        os.close(fd)
+        raise Guarded("CORRUPT")
+    return fd
+
+
+def load_custody(fs: Fs, at_fd: int) -> dict[str, Entry]:
+    try:
+        fd = os.open("custody.json", FILE_RD, dir_fd=at_fd)
+    except FileNotFoundError:
+        raise Guarded("MISSING_AT_REST") from None
+    except OSError:
+        raise Guarded("CORRUPT") from None
+    try:
+        _check_at_rest_file(os.fstat(fd), fs.cfg)
+        raw = os.read(fd, MAX_SMALL_FILE + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_SMALL_FILE:
+        raise Guarded("CORRUPT")
+    return parse_custody(fs.cfg, raw)
+
+
+def decrypt_checked(
+    fs: Fs, runner: Runner, at_fd: int, kind: KeyKind, entry: Entry
+) -> tuple[bytes, bytes]:
+    """Return (seed line, public key). Raises Guarded on every failure."""
+    try:
+        fd = os.open(f"{kind.name}.cred", FILE_RD, dir_fd=at_fd)
+    except FileNotFoundError:
+        raise Guarded("MISSING_AT_REST") from None
+    except OSError:
+        raise Guarded("CORRUPT") from None
+    try:
+        _check_at_rest_file(os.fstat(fd), fs.cfg)
+        blob = os.read(fd, MAX_SMALL_FILE + 1)
+    finally:
+        os.close(fd)
+    if len(blob) > MAX_SMALL_FILE or not hmac.compare_digest(
+        hashlib.sha256(blob).hexdigest(), entry.cred_sha256
+    ):
+        raise Guarded("CORRUPT")
+    try:
+        plain = runner.decrypt(entry.credential_name, blob)
+    except (OSError, subprocess.SubprocessError):
+        raise Guarded("DECRYPT_FAILED") from None
+    if not SECRET_LINE.fullmatch(plain):
+        raise Guarded("CORRUPT")
+    try:
+        seed = _b64u_decode(plain[:-1].decode(), 32)
+        der = runner.public_der(seed)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise Guarded("DECRYPT_FAILED") from None
+    if len(der) != 44 or not der.startswith(bytes.fromhex("302a300506032b6570032100")):
+        raise Guarded("DECRYPT_FAILED")
+    public = der[-32:]
+    if not hmac.compare_digest(public, entry.public_key):
+        raise Guarded("FINGERPRINT_MISMATCH")
+    return plain, public
+
+
+def fingerprint(public: bytes) -> str:
+    return hashlib.sha256(public).hexdigest()
+
+
+# --------------------------------------------------------------------------
+# classification
+
+
+def classify(
+    cfg: Config, dirfd: int, name: str, key_mode_ok: Callable[[int], bool]
+) -> str:
+    info = _lstat(dirfd, name)
+    if info is None:
+        return "ABSENT"
+    if stat.S_ISLNK(info.st_mode):
+        return "SYMLINK"
+    if stat.S_ISREG(info.st_mode):
+        if (
+            info.st_uid == cfg.root_uid
+            and info.st_gid == cfg.root_gid
+            and stat.S_IMODE(info.st_mode) == 0
+            and info.st_size == 0
+            and info.st_nlink == 1
+        ):
+            return "GUARD"
+        if (
+            info.st_uid == cfg.key_uid
+            and info.st_gid == cfg.key_gid
+            and key_mode_ok(stat.S_IMODE(info.st_mode))
+            and info.st_nlink == 1
+        ):
+            return "KEY"
+        return "FILE"
+    if stat.S_ISDIR(info.st_mode):
+        if info.st_uid == cfg.root_uid and info.st_nlink == 2:
+            try:
+                dfd = os.open(name, DIR_FLAGS, dir_fd=dirfd)
+            except OSError:
+                return "DIR"
+            try:
+                with os.scandir(dfd) as it:
+                    empty = next(it, None) is None
+            finally:
+                os.close(dfd)
+            if empty:
+                return "PLACEHOLDER"
+        return "DIR"
+    return "OTHER"
+
+
+def docker_active(fs: Fs) -> bool:
+    try:
+        dirfd, leaf = fs.open_parent(fs.cfg.docker_pid)
+    except (FileNotFoundError, Refused):
+        return False
+    try:
+        raw = fs.read_small(dirfd, leaf)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(dirfd)
+    try:
+        pid = int(raw.decode().strip())
+        if pid <= 0:
+            return True
+    except (ValueError, UnicodeError):
+        return True  # unreadable pid file: assume live, change nothing
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def can_read_file(info: os.stat_result, uid: int, gid: int) -> bool:
+    """Would (uid, gid) with no extra groups pass the read permission check?"""
+    if info.st_uid == uid:
+        return bool(info.st_mode & stat.S_IRUSR)
+    if info.st_gid == gid:
+        return bool(info.st_mode & stat.S_IRGRP)
+    return bool(info.st_mode & stat.S_IROTH)
+
+
+def can_traverse(info: os.stat_result, uid: int, gid: int) -> bool:
+    if info.st_uid == uid:
+        return bool(info.st_mode & stat.S_IXUSR)
+    if info.st_gid == gid:
+        return bool(info.st_mode & stat.S_IXGRP)
+    return bool(info.st_mode & stat.S_IXOTH)
+
+
+# --------------------------------------------------------------------------
+# --boot
+
+
+def _readback(fs: Fs, kind: KeyKind, entry: Entry, parent_fd: int) -> bool:
+    cfg = fs.cfg
+    name = kind.path.rsplit("/", 1)[1]
+    info = _lstat(parent_fd, name)
+    pinfo = os.fstat(parent_fd)
+    if info is None or not stat.S_ISREG(info.st_mode):
+        return False
+    return (
+        info.st_uid == cfg.key_uid
+        and info.st_gid == cfg.key_gid
+        and stat.S_IMODE(info.st_mode) == entry.key_mode
+        and info.st_nlink == 1
+        and (pinfo.st_uid, pinfo.st_gid) == parent_ids(cfg, kind)
+        and stat.S_IMODE(pinfo.st_mode) == kind.parent_mode
+        and can_read_file(info, cfg.key_uid, cfg.key_gid)
+        and (not kind.needs_traverse or can_traverse(pinfo, cfg.key_uid, cfg.key_gid))
+    )
+
+
+def _write_key(
+    fs: Fs, kind: KeyKind, entry: Entry, parent_fd: int, plain: bytes
+) -> None:
+    cfg = fs.cfg
+    name = kind.path.rsplit("/", 1)[1]
+    if entry.identity is not None:
+        # identity.json first: the key rename is the last, atomic step.
+        fs.atomic_write(
+            parent_fd,
+            "identity.json",
+            entry.identity,
+            cfg.root_uid,
+            cfg.root_gid,
+            0o600,
+        )
+    if classify(cfg, parent_fd, name, lambda m: True) != "GUARD":
+        raise Refused("REFUSED_CONFLICT")
+    fs.atomic_write(parent_fd, name, plain, cfg.key_uid, cfg.key_gid, entry.key_mode)
+
+
+def _identity_matches(parent_fd: int, entry: Entry) -> bool:
+    if entry.identity is None:
+        return True
+    info = _lstat(parent_fd, "identity.json")
+    if info is None or not stat.S_ISREG(info.st_mode):
+        return False
+    fd = os.open("identity.json", FILE_RD, dir_fd=parent_fd)
+    try:
+        return hmac.compare_digest(os.read(fd, MAX_SMALL_FILE + 1), entry.identity)
+    finally:
+        os.close(fd)
+
+
+class Boot:
+    def __init__(self, cfg: Config, runner: Runner, fs: Fs) -> None:
+        self.cfg, self.runner, self.fs = cfg, runner, fs
+        self.custody: dict[str, Entry] | None = None
+        self.custody_error: str | None = None
+        self.at_fd: int | None = None
+        self.at_error: str | None = None
+
+    def load(self) -> None:
+        try:
+            self.at_fd = open_at_rest(self.fs)
+            self.custody = load_custody(self.fs, self.at_fd)
+        except Guarded as exc:
+            self.custody_error = exc.reason
+
+    def one(self, kind: KeyKind) -> tuple[str, str | None]:
+        """Return (state, public fingerprint or None)."""
+        cfg, fs = self.cfg, self.fs
+        parent_path = kind.path.rsplit("/", 1)[0]
+        name = kind.path.rsplit("/", 1)[1]
+        entry = self.custody[kind.name] if self.custody else None
+        mode_ok = (
+            (lambda m: m == entry.key_mode)
+            if entry
+            else (lambda m: m in kind.allowed_key_modes)
+        )
+        pparts = _parts(parent_path)
+        anc_fd = fs.walk(pparts[:-1], create=True)
+        parent_fd: int | None = None
+        try:
+            try:
+                parent_fd = os.open(pparts[-1], DIR_FLAGS, dir_fd=anc_fd)
+            except FileNotFoundError:
+                parent_fd = None
+            except OSError:
+                return "REFUSED_UNEXPECTED_PARENT", None
+            if parent_fd is not None:
+                pinfo = os.fstat(parent_fd)
+                if (pinfo.st_uid, pinfo.st_gid) != parent_ids(
+                    cfg, kind
+                ) or stat.S_IMODE(pinfo.st_mode) != kind.parent_mode:
+                    return "REFUSED_UNEXPECTED_PARENT", None
+                cls = classify(cfg, parent_fd, name, mode_ok)
+            else:
+                cls = "ABSENT"
+
+            if cls == "PLACEHOLDER":
+                assert parent_fd is not None
+                if docker_active(fs):
+                    return "REFUSED_DOCKER_ACTIVE", None
+                os.rmdir(name, dir_fd=parent_fd)  # never recursive
+                os.fsync(parent_fd)
+                cls = "ABSENT"
+            if cls not in ("ABSENT", "GUARD", "KEY"):
+                return f"REFUSED_UNEXPECTED_{cls}", None
+
+            if cls == "ABSENT":
+                if parent_fd is None:
+                    os.mkdir(pparts[-1], 0o700, dir_fd=anc_fd)
+                    parent_fd = os.open(pparts[-1], DIR_FLAGS, dir_fd=anc_fd)
+                    os.fchown(parent_fd, *parent_ids(cfg, kind))
+                    os.fchmod(parent_fd, kind.parent_mode)
+                    os.fsync(anc_fd)
+                gfd = os.open(
+                    name,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    0o000,
+                    dir_fd=parent_fd,
+                )
+                try:
+                    os.fchown(gfd, cfg.root_uid, cfg.root_gid)
+                    os.fchmod(gfd, 0o000)
+                    os.fsync(gfd)
+                finally:
+                    os.close(gfd)
+                os.fsync(parent_fd)
+
+            assert parent_fd is not None
+            # Decrypt and check. A failure with GUARD in place leaves it.
+            try:
+                if self.custody is None or entry is None or self.at_fd is None:
+                    raise Guarded(self.custody_error or "MISSING_AT_REST")
+                plain, public = decrypt_checked(
+                    fs, self.runner, self.at_fd, kind, entry
+                )
+            except Guarded as exc:
+                if cls == "KEY":
+                    return f"REFUSED_KEY_UNVERIFIED_{exc.reason}", None
+                return f"GUARDED_{exc.reason}", None
+
+            if cls == "KEY":
+                fd = os.open(name, FILE_RD, dir_fd=parent_fd)
+                try:
+                    live = os.read(fd, MAX_SMALL_FILE + 1)
+                finally:
+                    os.close(fd)
+                if not hmac.compare_digest(live, plain) or not _identity_matches(
+                    parent_fd, entry
+                ):
+                    return "REFUSED_CONFLICT", fingerprint(public)
+                state = "ALREADY_PRESENT"
+            else:
+                try:
+                    _write_key(fs, kind, entry, parent_fd, plain)
+                except Refused as exc:
+                    return exc.state, fingerprint(public)
+                state = "MATERIALISED"
+            if not _readback(fs, kind, entry, parent_fd):
+                return "READBACK_FAILED", fingerprint(public)
+            return state, fingerprint(public)
+        finally:
+            if parent_fd is not None:
+                os.close(parent_fd)
+            os.close(anc_fd)
+
+
+def _boot_id(fs: Fs) -> str:
+    try:
+        dirfd, leaf = fs.open_parent(fs.cfg.boot_id_path)
+        try:
+            return fs.read_small(dirfd, leaf).decode().strip()[:64] or "unknown"
+        finally:
+            os.close(dirfd)
+    except (OSError, Refused, UnicodeError):
+        return "unknown"
+
+
+def _utc() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def write_markers(fs: Fs, status: dict[str, Any]) -> None:
+    cfg = fs.cfg
+    data = (json.dumps(status, sort_keys=True, indent=2) + "\n").encode()
+    try:
+        sfd = fs.walk(_parts(cfg.status_dir), create=True)
+    except (OSError, Refused):
+        sfd = -1
+    if sfd >= 0:
+        try:
+            fs.atomic_write(sfd, "status.json", data, cfg.root_uid, cfg.root_gid, 0o644)
+        except (OSError, Refused):
+            pass
+        finally:
+            os.close(sfd)
+    try:
+        afd = open_at_rest(fs)
+    except Guarded:
+        return
+    try:
+        fs.atomic_write(afd, "last-boot.json", data, cfg.root_uid, cfg.root_gid, 0o600)
+    except (OSError, Refused):
+        pass
+    finally:
+        os.close(afd)
+
+
+def preconditions(fs: Fs) -> None:
+    cfg = fs.cfg
+    if cfg.require_root and os.geteuid() != 0:
+        raise Refused("REFUSED_NOT_ROOT")
+    try:
+        dirfd, leaf = fs.open_parent(cfg.host_id_path)
+        try:
+            host = fs.read_small(dirfd, leaf).decode().strip()
+        finally:
+            os.close(dirfd)
+    except (OSError, Refused, UnicodeError):
+        raise Refused("REFUSED_HOST_ID") from None
+    if host != cfg.expected_host_id:
+        raise Refused("REFUSED_HOST_ID")
+    if docker_active(fs):
+        raise Refused("REFUSED_DOCKER_ACTIVE")
+
+
+def run_boot(cfg: Config, runner: Runner, fs: Fs) -> int:
+    started = _utc()
+    try:
+        preconditions(fs)
+    except Refused as exc:
+        print(f"dotmac-cp-key-custody: {exc.state}", file=sys.stderr)
+        return 1  # change nothing, not even a marker
+    boot = Boot(cfg, runner, fs)
+    boot.load()
+    keys: dict[str, dict[str, Any]] = {}
+    for kind in KINDS:
+        try:
+            state, fp = boot.one(kind)
+        except Refused as exc:
+            state, fp = exc.state, None
+        except OSError as exc:
+            state, fp = f"ERROR_{errno.errorcode.get(exc.errno or 0, 'OSERROR')}", None
+        keys[kind.name] = {"state": state, "public_key_sha256": fp}
+        print(f"dotmac-cp-key-custody: {kind.name} {state}", file=sys.stderr)
+    ok = all(v["state"] in ("MATERIALISED", "ALREADY_PRESENT") for v in keys.values())
+    status = {
+        "schema": STATUS_SCHEMA,
+        "mode": "boot",
+        "boot_id": _boot_id(fs),
+        "started_utc": started,
+        "finished_utc": _utc(),
+        "result": "OK" if ok else "FAILED",
+        "keys": keys,
+    }
+    if boot.at_fd is not None:
+        os.close(boot.at_fd)
+    write_markers(fs, status)
+    return 0 if ok else 1
+
+
+# --------------------------------------------------------------------------
+# --verify (read-only)
+
+
+def run_verify(cfg: Config, runner: Runner, fs: Fs, out: Any) -> int:
+    try:
+        if cfg.require_root and os.geteuid() != 0:
+            raise Refused("REFUSED_NOT_ROOT")
+        at_fd = open_at_rest(fs)
+        custody = load_custody(fs, at_fd)
+    except (Refused, Guarded) as exc:
+        reason = getattr(exc, "state", None) or f"GUARDED_{exc.reason}"  # type: ignore[attr-defined]
+        json.dump(
+            {"schema": STATUS_SCHEMA, "mode": "verify", "ok": False, "error": reason},
+            out,
+            sort_keys=True,
+        )
+        out.write("\n")
+        return 1
+    report: dict[str, Any] = {}
+    all_ok = True
+    for kind in KINDS:
+        entry = custody[kind.name]
+        row: dict[str, Any] = {
+            "at_rest_ok": False,
+            "live_state": None,
+            "live_equals_at_rest": False,
+            "live_metadata_ok": False,
+            "live_readable_by_app": None,
+            "identity_ok": None,
+            "public_key_sha256": None,
+            "reason": None,
+        }
+        report[kind.name] = row
+        try:
+            plain, public = decrypt_checked(fs, runner, at_fd, kind, entry)
+            row["at_rest_ok"] = True
+            row["public_key_sha256"] = fingerprint(public)
+        except Guarded as exc:
+            row["reason"] = exc.reason
+            all_ok = False
+            continue
+        try:
+            pfd, name = fs.open_key_parent(kind.path)
+        except (OSError, Refused):
+            row["live_state"] = "ABSENT"
+            all_ok = False
+            continue
+        try:
+            cls = classify(cfg, pfd, name, lambda m, e=entry: m == e.key_mode)
+            row["live_state"] = cls
+            if cls == "KEY":
+                fd = os.open(name, FILE_RD, dir_fd=pfd)
+                try:
+                    live = os.read(fd, MAX_SMALL_FILE + 1)
+                finally:
+                    os.close(fd)
+                row["live_equals_at_rest"] = hmac.compare_digest(live, plain)
+                row["live_metadata_ok"] = _readback(fs, kind, entry, pfd)
+                row["identity_ok"] = _identity_matches(pfd, entry)
+                if kind.needs_traverse and os.geteuid() == 0:
+                    try:
+                        row["live_readable_by_app"] = runner.child_can_read(
+                            kind.path, cfg.key_uid, cfg.key_gid
+                        )
+                    except (OSError, subprocess.SubprocessError):
+                        row["live_readable_by_app"] = False
+            good = (
+                cls == "KEY"
+                and row["live_equals_at_rest"]
+                and row["live_metadata_ok"]
+                and row["identity_ok"] is not False
+                and row["live_readable_by_app"] is not False
+            )
+            all_ok = all_ok and bool(good)
+        finally:
+            os.close(pfd)
+    os.close(at_fd)
+    json.dump(
+        {"schema": STATUS_SCHEMA, "mode": "verify", "ok": all_ok, "keys": report},
+        out,
+        sort_keys=True,
+    )
+    out.write("\n")
+    return 0 if all_ok else 1
+
+
+# --------------------------------------------------------------------------
+
+
+def main(
+    argv: list[str] | None = None,
+    cfg: Config | None = None,
+    runner: Runner | None = None,
+    out: Any = None,
+) -> int:
+    parser = argparse.ArgumentParser(prog="dotmac-cp-key-custody")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--boot", action="store_true")
+    group.add_argument("--verify", action="store_true")
+    args = parser.parse_args(argv)
+    cfg = cfg or Config()
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    except (ValueError, OSError):
+        pass
+    os.umask(0o077)
+    runner = runner or Runner(cfg)
+    root_fd = os.open(
+        cfg.root,
+        DIR_FLAGS if cfg.root == "/" else os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC,
+    )
+    try:
+        fs = Fs(cfg, root_fd)
+        if args.boot:
+            return run_boot(cfg, runner, fs)
+        return run_verify(cfg, runner, fs, out or sys.stdout)
+    finally:
+        os.close(root_fd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
