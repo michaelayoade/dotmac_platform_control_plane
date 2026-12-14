@@ -418,10 +418,8 @@ def load_custody(fs: Fs, at_fd: int) -> dict[str, Entry]:
     return parse_custody(fs.cfg, raw)
 
 
-def decrypt_checked(
-    fs: Fs, runner: Runner, at_fd: int, kind: KeyKind, entry: Entry
-) -> tuple[bytes, bytes]:
-    """Return (seed line, public key). Raises Guarded on every failure."""
+def read_cred(fs: Fs, at_fd: int, kind: KeyKind, entry: Entry) -> bytes:
+    """Read the ciphertext and check its metadata and sha256. Raises Guarded."""
     try:
         fd = os.open(f"{kind.name}.cred", FILE_RD, dir_fd=at_fd)
     except FileNotFoundError:
@@ -437,6 +435,20 @@ def decrypt_checked(
         hashlib.sha256(blob).hexdigest(), entry.cred_sha256
     ):
         raise Guarded("CORRUPT")
+    return blob
+
+
+def decrypt_checked(
+    fs: Fs,
+    runner: Runner,
+    at_fd: int,
+    kind: KeyKind,
+    entry: Entry,
+    blob: bytes | None = None,
+) -> tuple[bytes, bytes]:
+    """Return (seed line, public key). Raises Guarded on every failure."""
+    if blob is None:
+        blob = read_cred(fs, at_fd, kind, entry)
     try:
         plain = runner.decrypt(entry.credential_name, blob)
     except (OSError, subprocess.SubprocessError):
@@ -456,21 +468,15 @@ def decrypt_checked(
     return plain, public
 
 
-def _name_bound(
-    fs: Fs, runner: Runner, at_fd: int, kind: KeyKind, entry: Entry
-) -> bool:
-    """True only if decrypting under a deliberately wrong name FAILS. A
-    credential made without --name decrypts under any name (design 1: the
-    name binding is a defence the provisioning step must really deliver)."""
+def _name_bound(runner: Runner, kind: KeyKind, entry: Entry, blob: bytes) -> bool:
+    """True only if decrypting the already hash-checked bytes under a
+    deliberately wrong name FAILS. A credential made without --name decrypts
+    under any name. Fail closed: only the wrong-name decrypt may raise to
+    mean "bound"; nothing else can."""
     wrong = f"dotmac-cp.{kind.name}.v0"
     if wrong == entry.credential_name:
         wrong = f"dotmac-cp.{kind.name}.v999999999"
     try:
-        fd = os.open(f"{kind.name}.cred", FILE_RD, dir_fd=at_fd)
-        try:
-            blob = os.read(fd, MAX_SMALL_FILE + 1)
-        finally:
-            os.close(fd)
         runner.decrypt(wrong, blob)
     except (OSError, subprocess.SubprocessError):
         return True
@@ -584,7 +590,7 @@ def _readback(fs: Fs, kind: KeyKind, entry: Entry, parent_fd: int) -> bool:
     if info is None or not stat.S_ISREG(info.st_mode):
         return False
     if entry.identity is not None:
-        if not _identity_matches(parent_fd, entry):
+        if not _identity_matches(cfg, parent_fd, entry):
             return False
         if set(os.listdir(parent_fd)) != {"primary.key", "identity.json"}:
             return False
@@ -632,7 +638,7 @@ def _read_regular(dirfd: int, name: str) -> bytes | None:
         os.close(fd)
 
 
-def _identity_matches(parent_fd: int, entry: Entry) -> bool:
+def _identity_matches(cfg: Config, parent_fd: int, entry: Entry) -> bool:
     if entry.identity is None:
         return True
     info = _lstat(parent_fd, "identity.json")
@@ -641,6 +647,7 @@ def _identity_matches(parent_fd: int, entry: Entry) -> bool:
         or not stat.S_ISREG(info.st_mode)
         or stat.S_IMODE(info.st_mode) != 0o600
         or info.st_nlink != 1
+        or (info.st_uid, info.st_gid) != (cfg.root_uid, cfg.root_gid)
     ):
         return False
     data = _read_regular(parent_fd, "identity.json")
@@ -743,6 +750,7 @@ class Boot:
             prep.entry,
             prep.cls,
         )
+        cfg = self.cfg
         parent_fd = prep.parent_fd
         assert parent_fd is not None
         try:
@@ -759,7 +767,7 @@ class Boot:
             if (
                 live is None
                 or not hmac.compare_digest(live, plain)
-                or not _identity_matches(parent_fd, entry)
+                or not _identity_matches(cfg, parent_fd, entry)
             ):
                 return "REFUSED_CONFLICT", fingerprint(public)
             state = "ALREADY_PRESENT"
@@ -950,10 +958,11 @@ def run_verify(cfg: Config, runner: Runner, fs: Fs, out: Any) -> int:
         }
         report[kind.name] = row
         try:
-            plain, public = decrypt_checked(fs, runner, at_fd, kind, entry)
+            blob = read_cred(fs, at_fd, kind, entry)
+            plain, public = decrypt_checked(fs, runner, at_fd, kind, entry, blob)
             row["at_rest_ok"] = True
             row["public_key_sha256"] = fingerprint(public)
-            row["name_bound"] = _name_bound(fs, runner, at_fd, kind, entry)
+            row["name_bound"] = _name_bound(runner, kind, entry, blob)
             if not row["name_bound"]:
                 all_ok = False
         except Guarded as exc:
@@ -975,7 +984,7 @@ def run_verify(cfg: Config, runner: Runner, fs: Fs, out: Any) -> int:
                     live, plain
                 )
                 row["live_metadata_ok"] = _readback(fs, kind, entry, pfd)
-                row["identity_ok"] = _identity_matches(pfd, entry)
+                row["identity_ok"] = _identity_matches(cfg, pfd, entry)
                 if kind.needs_traverse and os.geteuid() == 0:
                     try:
                         row["live_readable_by_app"] = runner.child_can_read(

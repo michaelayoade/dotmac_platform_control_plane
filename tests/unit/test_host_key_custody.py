@@ -892,3 +892,78 @@ def test_tmpfiles_creates_the_run_secrets_parents() -> None:
     for path in rw:
         if path.startswith("-/run/"):
             assert path[1:] in created, path
+
+
+def test_name_binding_fails_closed_when_the_cred_cannot_be_read(env: Env) -> None:
+    assert env.boot() == 0
+    real = kc.read_cred
+    calls = {"n": 0}
+
+    def flaky(fs: Any, at_fd: int, kind: Any, entry: Any) -> bytes:
+        calls["n"] += 1
+        raise kc.Guarded("CORRUPT")
+
+    kc.read_cred = flaky
+    try:
+        rc, report = env.verify()
+    finally:
+        kc.read_cred = real
+    assert rc == 1
+    assert all(r["name_bound"] is False for r in report["keys"].values())
+
+
+def test_name_binding_uses_the_hash_checked_bytes(env: Env) -> None:
+    assert env.boot() == 0
+    seen: list[bytes] = []
+    orig = env.runner.decrypt
+
+    def spy(name: str, blob: bytes) -> bytes:
+        seen.append(blob)
+        return orig(name, blob)
+
+    env.runner.decrypt = spy  # type: ignore[method-assign]
+    rc, _ = env.verify()
+    assert rc == 0
+    for blob in seen:
+        assert hashlib.sha256(blob).hexdigest() in {
+            e["cred_sha256"]
+            for e in json.loads((env.at / "custody.json").read_text())["keys"].values()
+        }
+
+
+def test_identity_json_must_be_owned_by_root(env: Env) -> None:
+    assert env.boot() == 0
+    entry = kc.parse_custody(env.cfg, (env.at / "custody.json").read_bytes())
+    fd = os.open(env.p(kc.DESIRED).parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert kc._identity_matches(env.cfg, fd, entry["desired-state"])
+        other = kc.Config(**{**env.cfg.__dict__, "root_uid": UID + 1})
+        assert not kc._identity_matches(other, fd, entry["desired-state"])
+    finally:
+        os.close(fd)
+
+
+def test_fifo_swapped_in_after_lstat_does_not_block(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert env.boot() == 0
+    ident = env.p(kc.DESIRED).parent / "identity.json"
+    entry = kc.parse_custody(env.cfg, (env.at / "custody.json").read_bytes())
+    orig = kc._lstat
+    state = {"done": False}
+
+    def swap_after(dirfd: int, name: str) -> Any:
+        info = orig(dirfd, name)  # lstat sees the regular file ...
+        if name == "identity.json" and not state["done"]:
+            state["done"] = True
+            ident.unlink()
+            os.mkfifo(ident, 0o600)  # ... then it becomes a FIFO
+        return info
+
+    monkeypatch.setattr(kc, "_lstat", swap_after)
+    fd = os.open(env.p(kc.DESIRED).parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert kc._identity_matches(env.cfg, fd, entry["desired-state"]) is False
+    finally:
+        os.close(fd)
+    assert state["done"]
