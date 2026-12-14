@@ -18,6 +18,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -338,16 +339,66 @@ def test_placeholder_is_kept_when_docker_is_active(env: Env) -> None:
     env.p(kc.LICENCE).mkdir(parents=True)
     os.chmod(env.p(kc.LICENCE).parent, 0o700)
     (env.root / "run/docker.pid").write_text(f"{os.getpid()}\n")
-    assert env.boot() == 1  # precondition refusal: nothing changes
-    assert env.p(kc.LICENCE).is_dir()
-    assert not (env.root / "run/dotmac-cp-key-custody").exists()
-
-
-def test_docker_active_refuses_without_any_change(env: Env) -> None:
-    (env.root / "run/docker.pid").write_text(f"{os.getpid()}\n")
     assert env.boot() == 1
-    assert not (env.root / "run/secrets").exists()
-    assert env.runner.calls == []
+    assert env.p(kc.LICENCE).is_dir()  # never removed with docker live
+    assert env.states()["licence-signing"] == "REFUSED_DOCKER_ACTIVE"
+    assert env.states()["desired-state"] == "MATERIALISED"
+
+
+def test_guard_is_swapped_for_the_key_while_docker_runs(env: Env) -> None:
+    """Design amendment (projects-88): restart of the unit repairs a GUARD."""
+    env.runner.fail_decrypt = True
+    assert env.boot() == 1
+    assert env.p(kc.LICENCE).stat().st_size == 0
+    env.runner.fail_decrypt = False
+    (env.root / "run/docker.pid").write_text(f"{os.getpid()}\n")  # docker live
+    assert env.boot() == 0
+    assert env.states()["licence-signing"] == "MATERIALISED"
+    assert env.p(kc.LICENCE).read_bytes() == env.plain(kc.LICENCE)
+
+
+def test_absent_target_with_docker_live_gets_guard_then_key(env: Env) -> None:
+    (env.root / "run/docker.pid").write_text(f"{os.getpid()}\n")
+    assert env.boot() == 0
+
+
+def test_both_guards_exist_before_the_first_decrypt(env: Env) -> None:
+    seen: list[bool] = []
+    orig = env.runner.decrypt
+
+    def spy(name: str, blob: bytes) -> bytes:
+        seen.append(all(env.p(k).exists() for k in kc.KINDS))
+        return orig(name, blob)
+
+    env.runner.decrypt = spy  # type: ignore[method-assign]
+    assert env.boot() == 0
+    assert seen and all(seen)
+
+
+def test_unexpected_exception_on_one_key_does_not_stop_the_other(env: Env) -> None:
+    orig = env.runner.public_der
+    calls = {"n": 0}
+
+    def boom(seed: bytes) -> bytes:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise TypeError("unexpected")
+        return orig(seed)
+
+    env.runner.public_der = boom  # type: ignore[method-assign]
+    env.boot()
+    assert env.states()["desired-state"] == "MATERIALISED"
+    # the licence key still has its GUARD, never an absent path
+    assert env.p(kc.LICENCE).lstat().st_size == 0
+    assert env.states()["licence-signing"] == "ERROR_INTERNAL"
+
+
+def test_worst_case_subprocess_timeouts_fit_the_unit_budget() -> None:
+    text = SCRIPT.read_text()
+    timeouts = [int(x) for x in re.findall(r"timeout=(\d+)", text)]
+    unit = (HOST / "dotmac-cp-key-custody.service").read_text()
+    budget = int(re.search(r"TimeoutStartSec=(\d+)", unit).group(1))  # type: ignore[union-attr]
+    assert 2 * 2 * max(timeouts) < budget  # 2 keys x (decrypt + openssl)
 
 
 def test_stale_docker_pid_is_ignored(env: Env) -> None:
@@ -358,9 +409,12 @@ def test_stale_docker_pid_is_ignored(env: Env) -> None:
 
 
 def test_unparseable_docker_pid_means_active(env: Env) -> None:
+    env.p(kc.LICENCE).mkdir(parents=True)
+    os.chmod(env.p(kc.LICENCE).parent, 0o700)
     (env.root / "run/docker.pid").write_text("not a pid\n")
     assert env.boot() == 1
-    assert not (env.root / "run/secrets").exists()
+    assert env.p(kc.LICENCE).is_dir()
+    assert env.states()["licence-signing"] == "REFUSED_DOCKER_ACTIVE"
 
 
 def test_wrong_host_id_refuses(env: Env) -> None:
@@ -709,8 +763,15 @@ def test_tmpfiles_line_matches_github_auth_owner_and_mode() -> None:
 
 def test_key_paths_match_the_compose_files() -> None:
     repo = HOST.parents[2]
-    assert kc.LICENCE.path in (repo / "docker-compose.production.yml").read_text()
-    assert kc.DESIRED.path in (repo / "docker-compose.keyless.yml").read_text()
+    prod = (repo / "docker-compose.production.yml").read_text()
+    keyless = (repo / "docker-compose.keyless.yml").read_text()
+    # container TARGET paths
+    assert f":{kc.LICENCE.path}:ro" in prod
+    assert f"target: {kc.DESIRED.path}" in keyless
+    # the licence host SOURCE is an env var the deploy sets; the constant must
+    # be what R0 binds (live mount source), not something the compose proves.
+    assert "VENDOR_LICENCE_SIGNING_KEY_HOST_FILE" in prod
+    assert f"source: {kc.DESIRED.path}" in keyless
 
 
 # ---- the operator's own checks accept the output -------------------------------
@@ -753,3 +814,81 @@ def test_desired_directory_equals_the_operators_own_layout(env: Env) -> None:
         bundle, directory=directory, app_owner=(UID, GID)
     )
     assert result["installed"] is False
+
+
+def test_verify_reports_name_binding(env: Env) -> None:
+    assert env.boot() == 0
+    rc, report = env.verify()
+    assert rc == 0
+    assert all(row["name_bound"] is True for row in report["keys"].values())
+
+    class Unbound(FakeRunner):  # a credential made with an empty --name
+        def decrypt(self, name: str, blob: bytes) -> bytes:
+            return super().decrypt(
+                name
+                if name.endswith(".v1")
+                else "dotmac-cp.{}.v1".format(name.split(".")[1]),
+                blob,
+            )
+
+    env.runner = Unbound(env.cfg)
+    rc, report = env.verify()
+    assert rc == 1
+    assert all(row["name_bound"] is False for row in report["keys"].values())
+
+
+def test_verify_checks_the_host_id(env: Env) -> None:
+    (env.root / "etc/dotmac-host-id").write_text("someone-else\n")
+    rc, report = env.verify()
+    assert rc == 1 and report["error"] == "REFUSED_HOST_ID"
+
+
+def test_desired_dir_must_hold_exactly_the_two_files(env: Env) -> None:
+    assert env.boot() == 0
+    (env.p(kc.DESIRED).parent / "extra").write_text("x")
+    rc, report = env.verify()
+    assert rc == 1
+    assert report["keys"]["desired-state"]["live_metadata_ok"] is False
+
+
+def test_kv_version_must_match_the_credential_name(env: Env) -> None:
+    doc = json.loads((env.at / "custody.json").read_text())
+    doc["keys"]["licence-signing"]["kv_version"] = 7
+    env.write_at("custody.json", json.dumps(doc).encode())
+    assert env.boot() == 1
+    assert env.states()["licence-signing"] == "GUARDED_CORRUPT"
+
+
+def test_fifo_swapped_in_for_identity_does_not_block(env: Env) -> None:
+    assert env.boot() == 0
+    ident = env.p(kc.DESIRED).parent / "identity.json"
+    ident.unlink()
+    os.mkfifo(ident)
+    assert env.boot() == 1  # returns instead of hanging
+    assert env.states()["desired-state"] == "REFUSED_CONFLICT"
+
+
+def test_tmpfiles_creates_the_run_secrets_parents() -> None:
+    """F1: every `-`-prefixed /run ReadWritePaths entry must be created by a
+    shipped tmpfiles line, or the GUARD cannot be written after a reboot."""
+    conf = [
+        ln.split()
+        for ln in (HOST / "dotmac-cp-key-custody.tmpfiles.conf")
+        .read_text()
+        .splitlines()
+        if ln and not ln.startswith("#")
+    ]
+    assert conf == [
+        ["d", "/run/secrets", "-", "-", "-", "-"],
+        ["d", "/run/secrets/dotmac", "-", "-", "-", "-"],
+    ]
+    unit = (HOST / "dotmac-cp-key-custody.service").read_text()
+    rw = re.search(r"^ReadWritePaths=(.*)$", unit, re.M).group(1).split()  # type: ignore[union-attr]
+    created = {c[1] for c in conf} | {
+        "/run/secrets/dotmac/platform-cp/github",
+        "/run/dotmac-cp-key-custody",  # RuntimeDirectory=
+    }
+    assert "RuntimeDirectory=dotmac-cp-key-custody" in unit
+    for path in rw:
+        if path.startswith("-/run/"):
+            assert path[1:] in created, path

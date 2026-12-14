@@ -141,7 +141,7 @@ class Runner:
             env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"},
             close_fds=True,
             shell=False,
-            timeout=20,
+            timeout=10,
             check=False,
         )
         if done.returncode != 0:
@@ -178,7 +178,7 @@ class Runner:
             env={"LC_ALL": "C"},
             close_fds=True,
             shell=False,
-            timeout=20,
+            timeout=10,
             check=False,
             user=uid,
             group=gid,
@@ -359,6 +359,8 @@ def parse_custody(cfg: Config, raw: bytes) -> dict[str, Entry]:
                 or not HEX64.fullmatch(digest)
             ):
                 raise ValueError("credential")
+            if "kv_version" in item and not name.endswith(f".v{item['kv_version']}"):
+                raise ValueError("kv_version")
             identity = None
             if kind.has_identity:
                 identity = base64.b64decode(item["identity_json_b64"], validate=True)
@@ -452,6 +454,27 @@ def decrypt_checked(
     if not hmac.compare_digest(public, entry.public_key):
         raise Guarded("FINGERPRINT_MISMATCH")
     return plain, public
+
+
+def _name_bound(
+    fs: Fs, runner: Runner, at_fd: int, kind: KeyKind, entry: Entry
+) -> bool:
+    """True only if decrypting under a deliberately wrong name FAILS. A
+    credential made without --name decrypts under any name (design 1: the
+    name binding is a defence the provisioning step must really deliver)."""
+    wrong = f"dotmac-cp.{kind.name}.v0"
+    if wrong == entry.credential_name:
+        wrong = f"dotmac-cp.{kind.name}.v999999999"
+    try:
+        fd = os.open(f"{kind.name}.cred", FILE_RD, dir_fd=at_fd)
+        try:
+            blob = os.read(fd, MAX_SMALL_FILE + 1)
+        finally:
+            os.close(fd)
+        runner.decrypt(wrong, blob)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return False
 
 
 def fingerprint(public: bytes) -> str:
@@ -560,6 +583,11 @@ def _readback(fs: Fs, kind: KeyKind, entry: Entry, parent_fd: int) -> bool:
     pinfo = os.fstat(parent_fd)
     if info is None or not stat.S_ISREG(info.st_mode):
         return False
+    if entry.identity is not None:
+        if not _identity_matches(parent_fd, entry):
+            return False
+        if set(os.listdir(parent_fd)) != {"primary.key", "identity.json"}:
+            return False
     return (
         info.st_uid == cfg.key_uid
         and info.st_gid == cfg.key_gid
@@ -592,17 +620,31 @@ def _write_key(
     fs.atomic_write(parent_fd, name, plain, cfg.key_uid, cfg.key_gid, entry.key_mode)
 
 
+def _read_regular(dirfd: int, name: str) -> bytes | None:
+    """Read a file only if the OPENED fd is a regular file (O_NONBLOCK so a
+    swapped-in FIFO cannot block us). Returns None otherwise."""
+    fd = os.open(name, FILE_RD | os.O_NONBLOCK, dir_fd=dirfd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return os.read(fd, MAX_SMALL_FILE + 1)
+    finally:
+        os.close(fd)
+
+
 def _identity_matches(parent_fd: int, entry: Entry) -> bool:
     if entry.identity is None:
         return True
     info = _lstat(parent_fd, "identity.json")
-    if info is None or not stat.S_ISREG(info.st_mode):
+    if (
+        info is None
+        or not stat.S_ISREG(info.st_mode)
+        or stat.S_IMODE(info.st_mode) != 0o600
+        or info.st_nlink != 1
+    ):
         return False
-    fd = os.open("identity.json", FILE_RD, dir_fd=parent_fd)
-    try:
-        return hmac.compare_digest(os.read(fd, MAX_SMALL_FILE + 1), entry.identity)
-    finally:
-        os.close(fd)
+    data = _read_regular(parent_fd, "identity.json")
+    return data is not None and hmac.compare_digest(data, entry.identity)
 
 
 class Boot:
@@ -620,8 +662,8 @@ class Boot:
         except Guarded as exc:
             self.custody_error = exc.reason
 
-    def one(self, kind: KeyKind) -> tuple[str, str | None]:
-        """Return (state, public fingerprint or None)."""
+    def prepare(self, kind: KeyKind) -> "Prep":
+        """Phase 1: classify and put a GUARD in place. No decryption."""
         cfg, fs = self.cfg, self.fs
         parent_path = kind.path.rsplit("/", 1)[0]
         name = kind.path.rsplit("/", 1)[1]
@@ -632,47 +674,52 @@ class Boot:
             else (lambda m: m in kind.allowed_key_modes)
         )
         pparts = _parts(parent_path)
-        anc_fd = fs.walk(pparts[:-1], create=True)
-        parent_fd: int | None = None
+        prep = Prep(kind, name, entry, fs.walk(pparts[:-1], create=True))
         try:
             try:
-                parent_fd = os.open(pparts[-1], DIR_FLAGS, dir_fd=anc_fd)
+                prep.parent_fd = os.open(pparts[-1], DIR_FLAGS, dir_fd=prep.anc_fd)
             except FileNotFoundError:
-                parent_fd = None
+                prep.parent_fd = None
             except OSError:
-                return "REFUSED_UNEXPECTED_PARENT", None
-            if parent_fd is not None:
-                pinfo = os.fstat(parent_fd)
+                prep.state = "REFUSED_UNEXPECTED_PARENT"
+                return prep
+            if prep.parent_fd is not None:
+                pinfo = os.fstat(prep.parent_fd)
                 if (pinfo.st_uid, pinfo.st_gid) != parent_ids(
                     cfg, kind
                 ) or stat.S_IMODE(pinfo.st_mode) != kind.parent_mode:
-                    return "REFUSED_UNEXPECTED_PARENT", None
-                cls = classify(cfg, parent_fd, name, mode_ok)
+                    prep.state = "REFUSED_UNEXPECTED_PARENT"
+                    return prep
+                cls = classify(cfg, prep.parent_fd, name, mode_ok)
             else:
                 cls = "ABSENT"
 
             if cls == "PLACEHOLDER":
-                assert parent_fd is not None
+                assert prep.parent_fd is not None
+                # The ONLY dockerd check: a structural removal needs docker down.
+                # GUARD -> KEY below is a renameat and is safe with docker live.
                 if docker_active(fs):
-                    return "REFUSED_DOCKER_ACTIVE", None
-                os.rmdir(name, dir_fd=parent_fd)  # never recursive
-                os.fsync(parent_fd)
+                    prep.state = "REFUSED_DOCKER_ACTIVE"
+                    return prep
+                os.rmdir(name, dir_fd=prep.parent_fd)  # never recursive
+                os.fsync(prep.parent_fd)
                 cls = "ABSENT"
             if cls not in ("ABSENT", "GUARD", "KEY"):
-                return f"REFUSED_UNEXPECTED_{cls}", None
+                prep.state = f"REFUSED_UNEXPECTED_{cls}"
+                return prep
 
             if cls == "ABSENT":
-                if parent_fd is None:
-                    os.mkdir(pparts[-1], 0o700, dir_fd=anc_fd)
-                    parent_fd = os.open(pparts[-1], DIR_FLAGS, dir_fd=anc_fd)
-                    os.fchown(parent_fd, *parent_ids(cfg, kind))
-                    os.fchmod(parent_fd, kind.parent_mode)
-                    os.fsync(anc_fd)
+                if prep.parent_fd is None:
+                    os.mkdir(pparts[-1], 0o700, dir_fd=prep.anc_fd)
+                    prep.parent_fd = os.open(pparts[-1], DIR_FLAGS, dir_fd=prep.anc_fd)
+                    os.fchown(prep.parent_fd, *parent_ids(cfg, kind))
+                    os.fchmod(prep.parent_fd, kind.parent_mode)
+                    os.fsync(prep.anc_fd)
                 gfd = os.open(
                     name,
                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                     0o000,
-                    dir_fd=parent_fd,
+                    dir_fd=prep.parent_fd,
                 )
                 try:
                     os.fchown(gfd, cfg.root_uid, cfg.root_gid)
@@ -680,45 +727,70 @@ class Boot:
                     os.fsync(gfd)
                 finally:
                     os.close(gfd)
-                os.fsync(parent_fd)
+                os.fsync(prep.parent_fd)
+            prep.cls = cls
+            return prep
+        except BaseException:
+            prep.close()
+            raise
 
-            assert parent_fd is not None
-            # Decrypt and check. A failure with GUARD in place leaves it.
-            try:
-                if self.custody is None or entry is None or self.at_fd is None:
-                    raise Guarded(self.custody_error or "MISSING_AT_REST")
-                plain, public = decrypt_checked(
-                    fs, self.runner, self.at_fd, kind, entry
-                )
-            except Guarded as exc:
-                if cls == "KEY":
-                    return f"REFUSED_KEY_UNVERIFIED_{exc.reason}", None
-                return f"GUARDED_{exc.reason}", None
-
+    def finish(self, prep: "Prep") -> tuple[str, str | None]:
+        """Phase 2: decrypt, check and swap the GUARD for the key."""
+        fs, kind, name, entry, cls = (
+            self.fs,
+            prep.kind,
+            prep.name,
+            prep.entry,
+            prep.cls,
+        )
+        parent_fd = prep.parent_fd
+        assert parent_fd is not None
+        try:
+            if self.custody is None or entry is None or self.at_fd is None:
+                raise Guarded(self.custody_error or "MISSING_AT_REST")
+            plain, public = decrypt_checked(fs, self.runner, self.at_fd, kind, entry)
+        except Guarded as exc:
             if cls == "KEY":
-                fd = os.open(name, FILE_RD, dir_fd=parent_fd)
+                return f"REFUSED_KEY_UNVERIFIED_{exc.reason}", None
+            return f"GUARDED_{exc.reason}", None
+
+        if cls == "KEY":
+            live = _read_regular(parent_fd, name)
+            if (
+                live is None
+                or not hmac.compare_digest(live, plain)
+                or not _identity_matches(parent_fd, entry)
+            ):
+                return "REFUSED_CONFLICT", fingerprint(public)
+            state = "ALREADY_PRESENT"
+        else:
+            try:
+                _write_key(fs, kind, entry, parent_fd, plain)
+            except Refused as exc:
+                return exc.state, fingerprint(public)
+            state = "MATERIALISED"
+        if not _readback(fs, kind, entry, parent_fd):
+            return "READBACK_FAILED", fingerprint(public)
+        return state, fingerprint(public)
+
+
+class Prep:
+    def __init__(
+        self, kind: KeyKind, name: str, entry: "Entry | None", anc_fd: int
+    ) -> None:
+        self.kind, self.name, self.entry, self.anc_fd = kind, name, entry, anc_fd
+        self.parent_fd: int | None = None
+        self.cls = ""
+        self.state: str | None = None  # set when phase 1 already refused
+
+    def close(self) -> None:
+        for fd in (self.parent_fd, self.anc_fd):
+            if fd is not None:
                 try:
-                    live = os.read(fd, MAX_SMALL_FILE + 1)
-                finally:
                     os.close(fd)
-                if not hmac.compare_digest(live, plain) or not _identity_matches(
-                    parent_fd, entry
-                ):
-                    return "REFUSED_CONFLICT", fingerprint(public)
-                state = "ALREADY_PRESENT"
-            else:
-                try:
-                    _write_key(fs, kind, entry, parent_fd, plain)
-                except Refused as exc:
-                    return exc.state, fingerprint(public)
-                state = "MATERIALISED"
-            if not _readback(fs, kind, entry, parent_fd):
-                return "READBACK_FAILED", fingerprint(public)
-            return state, fingerprint(public)
-        finally:
-            if parent_fd is not None:
-                os.close(parent_fd)
-            os.close(anc_fd)
+                except OSError:
+                    pass
+        self.parent_fd = None
 
 
 def _boot_id(fs: Fs) -> str:
@@ -776,8 +848,10 @@ def preconditions(fs: Fs) -> None:
         raise Refused("REFUSED_HOST_ID") from None
     if host != cfg.expected_host_id:
         raise Refused("REFUSED_HOST_ID")
-    if docker_active(fs):
-        raise Refused("REFUSED_DOCKER_ACTIVE")
+    # No dockerd check here (design amendment, ruled by projects-88): a
+    # GUARD -> KEY swap is a renameat and is safe with docker live, so
+    # `systemctl restart dotmac-cp-key-custody` can repair a crash-looping app.
+    # dockerd is checked only before removing a PLACEHOLDER directory.
 
 
 def run_boot(cfg: Config, runner: Runner, fs: Fs) -> int:
@@ -790,15 +864,41 @@ def run_boot(cfg: Config, runner: Runner, fs: Fs) -> int:
     boot = Boot(cfg, runner, fs)
     boot.load()
     keys: dict[str, dict[str, Any]] = {}
+    preps: dict[str, Prep] = {}
+    # Phase 1: both GUARDs before any decrypt.
     for kind in KINDS:
         try:
-            state, fp = boot.one(kind)
+            prep = boot.prepare(kind)
+            preps[kind.name] = prep
+            if prep.state is not None:
+                keys[kind.name] = {"state": prep.state, "public_key_sha256": None}
         except Refused as exc:
-            state, fp = exc.state, None
+            keys[kind.name] = {"state": exc.state, "public_key_sha256": None}
         except OSError as exc:
-            state, fp = f"ERROR_{errno.errorcode.get(exc.errno or 0, 'OSERROR')}", None
-        keys[kind.name] = {"state": state, "public_key_sha256": fp}
-        print(f"dotmac-cp-key-custody: {kind.name} {state}", file=sys.stderr)
+            name = errno.errorcode.get(exc.errno or 0, "OSERROR")
+            keys[kind.name] = {"state": f"ERROR_{name}", "public_key_sha256": None}
+        except Exception:  # noqa: BLE001 - one key must not stop the other
+            keys[kind.name] = {"state": "ERROR_INTERNAL", "public_key_sha256": None}
+    # Phase 2: decrypt and swap.
+    for kind in KINDS:
+        prep = preps.get(kind.name)
+        if kind.name not in keys and prep is not None:
+            try:
+                state, fp = boot.finish(prep)
+            except Refused as exc:
+                state, fp = exc.state, None
+            except OSError as exc:
+                name = errno.errorcode.get(exc.errno or 0, "OSERROR")
+                state, fp = f"ERROR_{name}", None
+            except Exception:  # noqa: BLE001
+                state, fp = "ERROR_INTERNAL", None
+            keys[kind.name] = {"state": state, "public_key_sha256": fp}
+        if prep is not None:
+            prep.close()
+        print(
+            f"dotmac-cp-key-custody: {kind.name} {keys[kind.name]['state']}",
+            file=sys.stderr,
+        )
     ok = all(v["state"] in ("MATERIALISED", "ALREADY_PRESENT") for v in keys.values())
     status = {
         "schema": STATUS_SCHEMA,
@@ -821,8 +921,7 @@ def run_boot(cfg: Config, runner: Runner, fs: Fs) -> int:
 
 def run_verify(cfg: Config, runner: Runner, fs: Fs, out: Any) -> int:
     try:
-        if cfg.require_root and os.geteuid() != 0:
-            raise Refused("REFUSED_NOT_ROOT")
+        preconditions(fs)
         at_fd = open_at_rest(fs)
         custody = load_custody(fs, at_fd)
     except (Refused, Guarded) as exc:
@@ -840,6 +939,7 @@ def run_verify(cfg: Config, runner: Runner, fs: Fs, out: Any) -> int:
         entry = custody[kind.name]
         row: dict[str, Any] = {
             "at_rest_ok": False,
+            "name_bound": False,
             "live_state": None,
             "live_equals_at_rest": False,
             "live_metadata_ok": False,
@@ -853,6 +953,9 @@ def run_verify(cfg: Config, runner: Runner, fs: Fs, out: Any) -> int:
             plain, public = decrypt_checked(fs, runner, at_fd, kind, entry)
             row["at_rest_ok"] = True
             row["public_key_sha256"] = fingerprint(public)
+            row["name_bound"] = _name_bound(fs, runner, at_fd, kind, entry)
+            if not row["name_bound"]:
+                all_ok = False
         except Guarded as exc:
             row["reason"] = exc.reason
             all_ok = False
@@ -867,12 +970,10 @@ def run_verify(cfg: Config, runner: Runner, fs: Fs, out: Any) -> int:
             cls = classify(cfg, pfd, name, lambda m, e=entry: m == e.key_mode)
             row["live_state"] = cls
             if cls == "KEY":
-                fd = os.open(name, FILE_RD, dir_fd=pfd)
-                try:
-                    live = os.read(fd, MAX_SMALL_FILE + 1)
-                finally:
-                    os.close(fd)
-                row["live_equals_at_rest"] = hmac.compare_digest(live, plain)
+                live = _read_regular(pfd, name)
+                row["live_equals_at_rest"] = live is not None and hmac.compare_digest(
+                    live, plain
+                )
                 row["live_metadata_ok"] = _readback(fs, kind, entry, pfd)
                 row["identity_ok"] = _identity_matches(pfd, entry)
                 if kind.needs_traverse and os.geteuid() == 0:

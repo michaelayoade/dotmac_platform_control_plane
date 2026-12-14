@@ -121,6 +121,63 @@ leak = any(
     for s in seeds.values()
 )
 checks["no_secret_in_output"] = not leak
+AT = "/var/lib/dotmac-cp-key-custody"
+
+
+def rewrite_custody(mutate):
+    doc = json.load(open(f"{AT}/custody.json"))
+    mutate(doc)
+    os.chmod(f"{AT}/custody.json", 0o600)
+    json.dump(doc, open(f"{AT}/custody.json", "w"))
+    os.chmod(f"{AT}/custody.json", 0o400)
+
+
+def set_cred(kind_name, blob):
+    path = f"{AT}/{kind_name}.cred"
+    os.chmod(path, 0o600)
+    open(path, "wb").write(blob)
+    os.chmod(path, 0o400)
+
+    def mut(doc):
+        doc["keys"][kind_name]["cred_sha256"] = hashlib.sha256(blob).hexdigest()
+
+    rewrite_custody(mut)
+
+
+rows = json.loads(v.stdout)["keys"]
+checks["named_cred_is_name_bound"] = all(r["name_bound"] is True for r in rows.values())
+good = open(f"{AT}/licence-signing.cred", "rb").read()
+# 1. a credential made WITHOUT a name decrypts under any name: verify must say so
+plain_lic = (b64u(seeds["licence-signing"]) + "\n").encode()
+unnamed = run(
+    ["/usr/bin/systemd-creds", "encrypt", "--with-key=host", "--name=", "-", "-"],
+    plain_lic,
+).stdout
+set_cred("licence-signing", unnamed)
+vu = run(PY + ["--verify"])
+checks["unnamed_cred_detected"] = (
+    vu.returncode == 1
+    and json.loads(vu.stdout)["keys"]["licence-signing"]["name_bound"] is False
+)
+# 2. a credential bound to another name is refused by the real tool
+other = run(
+    [
+        "/usr/bin/systemd-creds",
+        "encrypt",
+        "--with-key=host",
+        "--name=dotmac-cp.licence-signing.v2",
+        "-",
+        "-",
+    ],
+    plain_lic,
+).stdout
+set_cred("licence-signing", other)  # custody.json still says ...v1
+vw = run(PY + ["--verify"])
+checks["wrong_name_refused"] = (
+    vw.returncode == 1
+    and json.loads(vw.stdout)["keys"]["licence-signing"]["reason"] == "DECRYPT_FAILED"
+)
+set_cred("licence-signing", good)
 # name binding and corruption through the REAL tool
 os.chmod("/var/lib/dotmac-cp-key-custody/licence-signing.cred", 0o600)
 blob = open("/var/lib/dotmac-cp-key-custody/licence-signing.cred", "rb").read()
