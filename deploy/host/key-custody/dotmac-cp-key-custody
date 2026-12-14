@@ -145,7 +145,8 @@ class Runner:
             check=False,
         )
         if done.returncode != 0:
-            raise OSError("subprocess failed")
+            # stderr is deliberately not carried (it could name values)
+            raise subprocess.CalledProcessError(done.returncode, argv[0])
         return done.stdout
 
     def decrypt(self, name: str, blob: bytes) -> bytes:
@@ -472,14 +473,16 @@ def _name_bound(runner: Runner, kind: KeyKind, entry: Entry, blob: bytes) -> boo
     """True only if decrypting the already hash-checked bytes under a
     deliberately wrong name FAILS. A credential made without --name decrypts
     under any name. Fail closed: only the wrong-name decrypt may raise to
-    mean "bound"; nothing else can."""
+    mean "bound"; nothing else can. Only a nonzero exit counts."""
     wrong = f"dotmac-cp.{kind.name}.v0"
     if wrong == entry.credential_name:
         wrong = f"dotmac-cp.{kind.name}.v999999999"
     try:
         runner.decrypt(wrong, blob)
+    except subprocess.CalledProcessError:
+        return True  # the tool ran and refused: the credential is name-bound
     except (OSError, subprocess.SubprocessError):
-        return True
+        return False  # timeout, exec failure, ...: unknown, so NOT bound
     return False
 
 

@@ -79,7 +79,7 @@ class FakeRunner(kc.Runner):
             raise OSError("fail")
         head, got, body = blob.split(b"\0", 2)
         if head != b"FAKECRED" or got.decode() != name:
-            raise OSError("name binding")
+            raise subprocess.CalledProcessError(1, "systemd-creds")
         return body[::-1]
 
     def public_der(self, seed: bytes) -> bytes:
@@ -402,7 +402,7 @@ def test_worst_case_subprocess_timeouts_fit_the_unit_budget() -> None:
 
 
 def test_stale_docker_pid_is_ignored(env: Env) -> None:
-    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])  # noqa: S603 -- fixed interpreter, constant program
     proc.wait()
     (env.root / "run/docker.pid").write_text(f"{proc.pid}\n")
     assert env.boot() == 0
@@ -622,7 +622,7 @@ def test_pkcs8_wrap_matches_cryptography_for_random_seeds() -> None:
 
 def _openssl_ed25519() -> bool:
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603 -- fixed openssl path and argv, throwaway seed
             [
                 "/usr/bin/openssl",
                 "pkey",
@@ -967,3 +967,28 @@ def test_fifo_swapped_in_after_lstat_does_not_block(
     finally:
         os.close(fd)
     assert state["done"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        subprocess.TimeoutExpired("systemd-creds", 10),
+        OSError("exec failed"),
+        subprocess.SubprocessError("other"),
+    ],
+)
+def test_name_binding_is_not_bound_on_timeout_or_oserror(
+    env: Env, error: Exception
+) -> None:
+    assert env.boot() == 0
+    orig = env.runner.decrypt
+
+    def flaky(name: str, blob: bytes) -> bytes:
+        if name.endswith(".v0"):  # the deliberately wrong name
+            raise error
+        return orig(name, blob)
+
+    env.runner.decrypt = flaky  # type: ignore[method-assign]
+    rc, report = env.verify()
+    assert rc == 1
+    assert all(r["name_bound"] is False for r in report["keys"].values())
