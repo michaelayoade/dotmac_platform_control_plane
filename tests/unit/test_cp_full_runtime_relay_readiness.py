@@ -153,7 +153,32 @@ def runtime(tmp_path, monkeypatch):
     app["HostConfig"] = {"PortBindings": deepcopy(bindings)}
     app["NetworkSettings"] = {"Ports": deepcopy(bindings)}
     monkeypatch.setattr(host, "_runtime_specification", lambda: specification)
-    monkeypatch.setattr(host, "_docker", lambda *args: json.dumps([{"Id": image_id}]))
+    # The writers were left at restart=no by an earlier process; full_ready
+    # must restore the compose-declared policy (exercises the restore path).
+    for index, writer in enumerate(writers):
+        writer["Id"] = f"{index + 1:x}" * 64
+        writer["HostConfig"] = {
+            **writer.get("HostConfig", {}),
+            "RestartPolicy": {"Name": "no"},
+        }
+        specification["services"][
+            writer["Config"]["Labels"]["com.docker.compose.service"]
+        ]["restart"] = "unless-stopped"
+    by_id = {writer["Id"]: writer for writer in writers}
+    restart_updates = []
+
+    def docker(*args, stdin=None):
+        if args[0] == "update":
+            restart_updates.append(args)
+            by_id[args[2]]["HostConfig"]["RestartPolicy"] = {
+                "Name": args[1].removeprefix("--restart=")
+            }
+            return args[2]
+        if args[0] == "inspect":
+            return json.dumps([by_id[args[1]]])
+        return json.dumps([{"Id": image_id}])
+
+    monkeypatch.setattr(host, "_docker", docker)
     monkeypatch.setattr(host, "_writers", lambda: writers)
 
     @contextmanager
@@ -170,6 +195,7 @@ def runtime(tmp_path, monkeypatch):
         app=app,
         relay=relay,
         specification=specification,
+        restart_updates=restart_updates,
         now=datetime.now(UTC),
         settings=VendorSettings(provider_mode="fake"),
         calls=[],
@@ -392,6 +418,26 @@ def test_full_ready_clears_runtime_phase_only_after_positive_evidence(runtime):
     evidence = runtime.host.full_ready(runtime.request, "a" * 64)
     assert json.loads(evidence)["kind"] == "full-ready"
     assert runtime.host.runtime_phase is None
+    assert len(runtime.restart_updates) == 2
+    assert all(
+        w["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped"
+        for w in runtime.writers
+    )
+
+
+def test_restart_policy_failure_keeps_only_its_closed_phase(runtime):
+    runtime.writers[1]["HostConfig"]["RestartPolicy"] = {"Name": "no"}
+    original = runtime.host._docker
+
+    def refuse(*args, stdin=None):
+        if args[0] == "update" and args[2] == runtime.writers[1]["Id"]:
+            raise ContractError("transition_host_command_failed")
+        return original(*args, stdin=stdin)
+
+    runtime.host._docker = refuse
+    with pytest.raises(ContractError):
+        runtime.host.full_ready(runtime.request, "a" * 64)
+    assert runtime.host.runtime_phase is module.RuntimeReadinessPhase.RESTART_POLICY
 
 
 @pytest.mark.parametrize(
