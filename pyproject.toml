@@ -132,7 +132,7 @@ dotmac-entitlement-allocation = { version = "0.1.0a6", source = "forgejo" }
 # `66beb423d7d33d0a8235c254ee6d00f31c19d37d`, peeled commit
 # `b59c812cda831a6cc98945edc07a11448fff2531`, release run 50567476974, wheel
 # `43f5c2f55e35ed78f88af34583b9d6246e6a4273c1c1c0787eb035b63a26f835`.
-dotmac-approvals = { version = "0.1.0a8", source = "forgejo" }
+dotmac-approvals = { version = "0.1.0a10", source = "forgejo" }
 # The platform-only owner of deployment identity, desired state, immutable
 # plans, rollouts and authenticated observations (ADR-0011). Atomic: it declares
 # one supported plane set, so no `ModulePlaneSelection` is possible and none is
