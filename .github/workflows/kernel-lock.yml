@@ -116,6 +116,13 @@
 
 name: Kernel lock
 
+# DISPLAY TEXT ONLY. The inputs are shown to the approver of the protected
+# environment; this line is never evaluated by a shell and nothing reads it.
+run-name: >-
+  Kernel lock: ref ${{ inputs.ref }}, kernel ${{ inputs.kernel_version }},
+  dependency ${{ inputs.dependency || 'none' }}
+  ${{ inputs.dependency_from }} to ${{ inputs.dependency_to }}
+
 on:
   workflow_dispatch:
     inputs:
@@ -168,9 +175,9 @@ jobs:
   # ── THE ONLY JOB THAT HOLDS THE CREDENTIAL WHILE FETCHING ─────────────────
   acquire:
     # Main's own workflow code only, behind the protected environment (required
-    # reviewer, main-only deployment branch policy). Nothing else in this
-    # repository can reach the environment secret: no pull request, no push, no
-    # schedule, no other branch.
+    # reviewer, main-only deployment branch policy). Only this workflow and the
+    # main-only private-artifact producer use the environment secret: no pull
+    # request, no push, no schedule, no other branch can reach it.
     if: github.ref == 'refs/heads/main'
     environment: dependency-bundle
     runs-on: ubuntu-latest
@@ -365,7 +372,7 @@ jobs:
           : > "${HOME}/.netrc"
           chmod 600 "${HOME}/.netrc"
           printf 'machine %s login %s password %s\n' \
-            "registry.dotmac.io" "ci-reader" "${TOKEN}" >> "${HOME}/.netrc"
+            "registry.dotmac.io" "cp-bundle-reader" "${TOKEN}" >> "${HOME}/.netrc"
 
           python scripts/kernel_lock.py acquire \
             --manifest work/pyproject.toml \
@@ -656,9 +663,9 @@ jobs:
   # ── THE SCAN AND THE BINDING. NO POETRY, NO PACKAGE CODE ──────────────────
   attest:
     # Main's own workflow code only, behind the protected environment (required
-    # reviewer, main-only deployment branch policy). Nothing else in this
-    # repository can reach the environment secret: no pull request, no push, no
-    # schedule, no other branch.
+    # reviewer, main-only deployment branch policy). Only this workflow and the
+    # main-only private-artifact producer use the environment secret: no pull
+    # request, no push, no schedule, no other branch can reach it.
     if: github.ref == 'refs/heads/main'
     environment: dependency-bundle
     runs-on: ubuntu-latest

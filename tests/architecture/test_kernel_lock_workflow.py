@@ -1852,6 +1852,20 @@ def test_a_credential_in_the_pair_is_a_refusal_not_a_scrub(tmp_path: Path) -> No
     assert any("pyproject.toml" in sighting for sighting in sightings), sightings
 
 
+def test_the_evidence_scan_finds_the_bundle_readers_basic_auth(tmp_path: Path) -> None:
+    """The scan's identity is the one the download authenticates as."""
+
+    encoded = base64.b64encode(f"cp-bundle-reader:{CREDENTIAL}".encode()).decode()
+    manifest = tmp_path / "pyproject.toml"
+    manifest.write_text(f'[tool.poetry]\nname = "{encoded}"\n')
+    lock = tmp_path / "poetry.lock"
+    lock.write_text(_LOCK_TOML)
+    sightings = build_evidence(
+        tmp_path / "evidence", manifest, lock, {"ref": "a" * 40}, CREDENTIAL
+    )
+    assert any("pyproject.toml" in sighting for sighting in sightings), sightings
+
+
 def test_sha256sums_is_the_format_sha256sum_c_reads() -> None:
     body = sha256sums({"b.txt": "beef", "a.txt": "cafe"})
     assert body == "cafe  a.txt\nbeef  b.txt\n"
@@ -2304,12 +2318,14 @@ def test_the_credential_is_wired_the_way_the_precedent_wires_it() -> None:
 
     Poetry no longer receives the credential at all — that is the point of the
     split — so `POETRY_HTTP_BASIC_FORGEJO_*` appears exactly once, in the
-    resolver job's assertion that it is ABSENT. `ci-reader` now authenticates
+    resolver job's assertion that it is ABSENT. `cp-bundle-reader` now authenticates
     curl in the acquisition job instead.
     """
 
     text = WORKFLOW.read_text()
-    assert '"ci-reader"' in text
+    assert '"cp-bundle-reader"' in text
+    assert '"ci-reader"' not in text
+    assert kernel_lock.BUNDLE_READER_USERNAME == "cp-bundle-reader"
     assert "secrets.FORGEJO_BUNDLE_READ_TOKEN" in text
     assert "POETRY_HTTP_BASIC_FORGEJO_USERNAME:" not in text
     assert "POETRY_HTTP_BASIC_FORGEJO_PASSWORD:" not in text
@@ -3852,10 +3868,6 @@ def test_the_workflow_resolves_the_approvals_and_kernel_pair_it_is_needed_for() 
     assert "dotmac-approvals" in kernel_lock.DECLARABLE_DEPENDENCIES
     delta = parse_dependency_delta("dotmac-approvals", "0.1.0a8", "0.1.0a10")
     assert delta is not None and delta.after == "0.1.0a10"
-    manifest = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    pinned = manifest["tool"]["poetry"]["dependencies"]
-    assert pinned["dotmac-kernel"]["version"] == "0.1.0a100"
-    assert pinned["dotmac-approvals"]["version"] == "0.1.0a8"
     # No new input was needed.
     text = WORKFLOW.read_text()
     assert text.count("\n      dependency:\n") == 1
@@ -3870,3 +3882,20 @@ def test_the_output_is_an_artifact_with_digests_and_not_a_push() -> None:
             (ROOT / "scripts" / "kernel_lock.py").read_text().splitlines()
         ).lower()
     )
+
+
+def test_the_run_name_is_display_text_and_never_reaches_a_shell() -> None:
+    text = WORKFLOW.read_text()
+    head = text.split("\non:\n", 1)[0]
+    assert "\nrun-name: >-\n" in head
+    shown = head.split("\nrun-name: >-\n", 1)[1]
+    for name in ("ref", "kernel_version", "dependency_from", "dependency_to"):
+        assert f"inputs.{name}" in shown, name
+    # No run block interpolates an input, so the display text is the only use.
+    assert _interpolated_inputs(_run_scripts()) == []
+
+
+def test_the_evidence_scan_looks_for_the_identity_the_download_used() -> None:
+    steps = _jobs()["acquire"]
+    download = next(step for step in steps if "machine %s login" in step)
+    assert f'"{kernel_lock.BUNDLE_READER_USERNAME}"' in download

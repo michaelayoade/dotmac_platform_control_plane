@@ -2,7 +2,7 @@
 
 A lock entry for `dotmac-kernel` is the one part of a pin change that cannot be
 written by hand: its two sha256 values are facts about published artifacts. The
-workflow that resolves them holds `FORGEJO_READ_TOKEN`, so every check it makes
+workflow that resolves them holds `FORGEJO_BUNDLE_READ_TOKEN`, so every check it makes
 is a security check, and a security check embedded in a `run:` block is a check
 nobody can plant a defect against.
 
@@ -124,6 +124,11 @@ INDEX_SOURCE_NAME = "forgejo"
 #: The read-only Forgejo identity the credential belongs to. Used to build the
 #: basic-auth encoding the scan looks for, never to authenticate anything here.
 INDEX_USERNAME = "ci-reader"
+
+#: The identity the environment secret belongs to, and the one the lock
+#: workflow authenticates as. The evidence scan looks for this identity's
+#: basic-auth encoding so it matches what the acquisition step actually sent.
+BUNDLE_READER_USERNAME = "cp-bundle-reader"
 
 #: The environment variable the workflow hands the credential to this module
 #: in. Deliberately not named `TOKEN`: nothing here may ever accept it as a
@@ -2770,7 +2775,9 @@ def build_evidence(
     }
     (out / "SHA256SUMS").write_text(sha256sums(everything), encoding="utf-8")
     return credential_sightings(
-        [path for path in out.iterdir() if path.is_file()], credential
+        [path for path in out.iterdir() if path.is_file()],
+        credential,
+        username=BUNDLE_READER_USERNAME,
     )
 
 
