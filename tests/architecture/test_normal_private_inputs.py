@@ -499,6 +499,7 @@ class NormalInputsTests(unittest.TestCase):
                 True,
                 verify_inputs=consumer.verify_inputs,
                 origin="PROTECTED_MAIN_PRIVATE_INPUTS",
+                selected=consumer.baseline.a8_baseline(),
             )
         with patch.object(consumer.baseline, "bootstrap_install") as finite:
             consumer.install(self.root / "finite")
