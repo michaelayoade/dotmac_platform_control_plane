@@ -67,6 +67,9 @@ BOOTSTRAP_SIZE = 3857134
 BOOTSTRAP_MAX_UNPACKED = 5000000
 BOOTSTRAP_EXPIRES = "2026-12-06T00:00:00Z"
 BOOTSTRAP_REPOSITORY_ID = 1317527604
+IMAGE_ROUTE_WORKFLOW_REF = (
+    f"{REPOSITORY}/.github/workflows/production-image.yml@refs/heads/main"
+)
 BOOTSTRAP_PAIR_HASHES = {
     "bootstrap-main": (
         "57eb78949f1b652614ba0670a09a9d6814d4149d2f61c4e403d1a6b50d3d9e78"
@@ -651,6 +654,18 @@ def bootstrap_identity(
             and len(parents) == 2
             and parents[1] == approved,
             "PR merge checkout/head is not the approved same-repository revision",
+        )
+    elif name == "workflow_dispatch" and ref == "refs/heads/main":
+        # The one admitted manual run on main: the image workflow's own file,
+        # on the merge commit whose second parent is the approved head. Any
+        # other workflow, or any other shape of commit, is refused.
+        _bootstrap_require(
+            env.get("GITHUB_WORKFLOW_REF") == IMAGE_ROUTE_WORKFLOW_REF
+            and event.get("ref") == ref
+            and len(parents) == 2
+            and parents[1] == approved,
+            "main dispatch is admitted only for the image workflow at the "
+            "approved merge",
         )
     elif name == "workflow_dispatch":
         _bootstrap_require(

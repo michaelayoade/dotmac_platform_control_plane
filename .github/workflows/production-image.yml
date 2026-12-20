@@ -21,11 +21,24 @@
 #   9  emit a release receipt
 #
 # The registry can therefore only ever hold something that already passed.
+#
+# THE ONE-IMAGE ROUTE. This workflow starts by hand only, and the first step
+# refuses every revision except a merge commit whose first parent is the one
+# written in `ROUTE_FIRST_PARENT` below. The next merge to main has another
+# first parent, so the route closes itself. Inputs come from the admitted
+# private inputs, fetched exactly as the `image` job in `ci.yml` fetches them;
+# no registry secret is read here.
 name: Build immutable production image
 
 on:
   workflow_dispatch:
     inputs:
+      revision:
+        description: >-
+          The full commit id to build. It must equal the commit this run starts
+          from, and that commit must be the one merge the route admits.
+        required: true
+        type: string
       ci_run_id:
         description: >-
           Exact successful CI run id for the revision to publish. Verified
@@ -33,9 +46,6 @@ on:
           and every required gate — a pasted id is not evidence on its own.
         required: true
         type: string
-  workflow_run:
-    workflows: ["CI"]
-    types: [completed]
 
 permissions:
   contents: read
@@ -50,19 +60,21 @@ concurrency:
 env:
   IMAGE_REPOSITORY: ghcr.io/michaelayoade/dotmac_vendor_control_plane
   CANDIDATE_TAG: candidate-local
-  CI_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || inputs.ci_run_id }}
+  CI_RUN_ID: ${{ inputs.ci_run_id }}
+  # The only first parent this route admits. See the header.
+  ROUTE_FIRST_PARENT: 183fcaa254e9031e7f40ce4aaf1c4264b76fb640
+  # A tag known to be published: reading it first proves the sign-in can see
+  # the package, so "not found" for the new tag really means absent.
+  POSITIVE_CONTROL_TAG: 754be1fb1095cf2324098820190c9045d3ae7a4b
 
 jobs:
   candidate:
-    # Bootstrap inputs are not normal producer admission or release authority.
+    # Manual start on main only. The gate step re-checks all of it from the
+    # environment, and the first-parent rule is what closes the route.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     environment: production
-    # A pull-request run and a failed main run emit workflow_run events too.
-    # Neither may reach the publication path; the verifier below re-checks all
-    # of this against the API rather than trusting the event payload.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_branch == 'main')
+    env:
+      CP_PRIVATE_INPUTS_PROFILE: ${{ vars.CP_PRIVATE_INPUTS_PROFILE }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -70,26 +82,30 @@ jobs:
       reference: ${{ steps.publish.outputs.reference }}
       source_sha: ${{ steps.select.outputs.source_sha }}
     steps:
-      - name: Hold publication during the finite CI bootstrap
-        run: |
-          echo '::error::Publication held: qualify normal producer inputs and obtain exact release approval before removing this hold.'
-          exit 1
-      # ── 1. Select an exact protected-main revision ──────────────────────
-      - name: Check out main to resolve its current head
+      # ── 1. Admit exactly one revision ───────────────────────────────────
+      - name: Check out the revision this run started from
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Resolve current main
+      - name: Refuse every revision except the one this route admits
         id: select
-        run: |
-          set -euo pipefail
-          current_main="$(git rev-parse HEAD)"
-          [[ "$current_main" =~ ^[0-9a-f]{40}$ ]]
-          echo "current_main=$current_main" >> "$GITHUB_OUTPUT"
-          echo "source_sha=$current_main" >> "$GITHUB_OUTPUT"
+        env:
+          REQUESTED_REVISION: ${{ inputs.revision }}
+        run: python3 .github/candidate/release_route_gate.py revision
+
+      - name: Refuse a revision that is not main's tip or already has a receipt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/candidate/release_route_gate.py receipt
+
+      # Same admission as the `image` job in `ci.yml`. A configured profile
+      # never falls back; missing or changed inputs fail here, before any build.
+      - name: Fetch and admit reviewed private inputs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/normal_private_inputs.py fetch --out "$RUNNER_TEMP/cp-ci-inputs"
 
       # ── 2. Verify required CI succeeded on exactly that revision ────────
       - name: Verify the source revision earned its way here
@@ -102,16 +118,14 @@ jobs:
             --repository "${GITHUB_REPOSITORY}" \
             --workflow-path .github/workflows/ci.yml \
             --branch main \
-            --expect-head "${{ steps.select.outputs.current_main }}"
+            --expect-head "${{ steps.select.outputs.source_sha }}"
 
       # ── 3. Build ONE local candidate. Nothing is pushed by this step. ───
       - name: Build the candidate
-        env:
-          FORGEJO_READ_TOKEN: ${{ secrets.FORGEJO_READ_TOKEN }}
         run: |
           set -euo pipefail
           docker buildx build --load \
-            --secret id=forgejo_token,env=FORGEJO_READ_TOKEN \
+            --build-context cp_private="$RUNNER_TEMP/cp-ci-inputs" \
             --build-arg "SOURCE_REVISION=${{ steps.select.outputs.source_sha }}" \
             --tag "${CANDIDATE_TAG}" .
 
@@ -127,7 +141,7 @@ jobs:
       # This disposable input is rebuilt from pinned old source, never pushed.
       - name: Build the immutable historical test fixture
         env:
-          FORGEJO_READ_TOKEN: ${{ secrets.FORGEJO_READ_TOKEN }}
+          CP_BOOTSTRAP_INPUTS: ${{ runner.temp }}/cp-ci-inputs
         run: .github/candidate/build_native_source_fixture.sh
 
       # ── 5. Test those exact bytes ───────────────────────────────────────
@@ -156,6 +170,14 @@ jobs:
           set -euo pipefail
           printf '%s' "$GHCR_TOKEN" \
             | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+
+      # Checked after acceptance and sign-in, immediately before the push: main's
+      # live tip is read again, and the registry must say in so many words that
+      # this tag is not there.
+      - name: Refuse a revision that is not main's tip or already has an image
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/candidate/release_route_gate.py image
 
       - name: Publish the accepted candidate
         id: publish

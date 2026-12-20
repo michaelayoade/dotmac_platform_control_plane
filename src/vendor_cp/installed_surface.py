@@ -241,6 +241,9 @@ BASELINE: Final[dict[tuple[str, str], tuple[str, ...]]] = {
         "python scripts/kernel_floor.py",
         "python3 scripts/normal_private_inputs.py",
     ),
+    ("python_scripts", ".github/workflows/production-image.yml"): (
+        "python3 scripts/normal_private_inputs.py",
+    ),
     ("python_scripts", ".github/workflows/gate0-sshd-conformance.yml"): (
         "python3 scripts/normal_private_inputs.py",
     ),
@@ -321,6 +324,13 @@ BASELINE_REASONS: Final[dict[str, str]] = {
         "operator surface. (That script is deliberately not named here: this "
         "module may not hold its name as a literal, because the checks that "
         "need it read it from installed metadata.)"
+    ),
+    ".github/workflows/production-image.yml": (
+        "The one-image route fetches the same admitted private inputs as the "
+        "`image` job in ci.yml, on a hosted checkout, before any build. It is "
+        "CI input plumbing, not a production operator command. This invocation "
+        "retires when input admission ships as trusted CI tooling, and with the "
+        "route itself when its workflow no longer builds from admitted inputs."
     ),
     ".github/workflows/gate0-sshd-conformance.yml": (
         "Private-input admission precedes dependency installation on "

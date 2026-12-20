@@ -362,7 +362,9 @@ def test_image_workflow_builds_on_github_hosted_runner_and_publishes_a_digest() 
     assert "self-hosted" not in workflow
     assert "docker build" in workflow
     assert "docker push" in workflow
-    assert "id=forgejo_token,env=FORGEJO_READ_TOKEN" in workflow
+    # Admitted private inputs, never a registry secret (see test_image_route).
+    assert '--build-context cp_private="$RUNNER_TEMP/cp-ci-inputs"' in workflow
+    assert "FORGEJO" not in workflow and "--secret" not in workflow
     assert "${{ steps.publish.outputs.digest }}" in workflow
     assert ":latest" not in workflow
 

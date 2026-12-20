@@ -43,10 +43,15 @@ historical fixture records its original and overlay Dockerfile/tool hashes;
 it is rebuilt from pinned source, not previous accepted-image continuity.
 Issuer and installed-SSH tests retain their existing boundaries and wheel pins.
 
-Both production triggers remain protected by the `production` environment and
-an unconditional first-step refusal before checkout, build, login or push.
-Run `46254634756` was waiting unapproved after the bootstrap merge; no publication
-or deployment authority follows from CI green. Normal reader/environment
+The image workflow starts by hand only, on main, and stays behind the
+`production` environment. Its first step admits one merge commit only: the one
+whose first parent is written in the workflow file. The next merge has another
+first parent, so the route closes itself. It also refuses a rerun, a typed
+revision that differs from the checkout, a commit that is not main's live tip
+(read from the API at the start and again just before the push), and a revision
+that already has a receipt or an image. It builds from the admitted inputs, as
+the CI image job does, and no registry secret is named. No publication or
+deployment authority follows from CI green. Normal reader/environment
 activation, alternate-ref denial, producer dispatch, admitted consumer proof and
 retiring the finite route require their separately reviewed operational packet.
 Never restore the legacy credential or extend the bootstrap as rollback.
