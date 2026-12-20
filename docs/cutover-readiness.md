@@ -92,7 +92,7 @@ amendment at the owning source. Six slices, three landed.
 | Distribution | Pinned here | Released | Position |
 | --- | --- | --- | --- |
 | `dotmac-kernel` | `0.1.0a100` | a104 | the pin IS the highest floor anything composed declares (the pinned Control and Approvals releases both require it), and `kernel-pin` executes that both ways. It is the truthful floor, not the final state: it keeps the import boundary its predecessors share, which this assembly tolerates because its environment supplies the driver. The repair, a101, is held with Governance schema 11 and a truthful Foundation render check (debt D2) — see `docs/operations/kernel-a100-assessment-2026-09-01.md` |
-| `dotmac-approvals` | `0.1.0a8` | a8 | current — adds the `hold_platform_approval` FOR SHARE barrier C2 composes (a7 brought platform withdrawal) |
+| `dotmac-approvals` | `0.1.0a10` | a10 | current — adds `ap_0004_definer_pg_temp`, which sets `search_path = pg_catalog, pg_temp` on the withdrawal functions of the selected planes (a8 added the `hold_platform_approval` FOR SHARE barrier C2 composes; a7 brought platform withdrawal) |
 | `dotmac-entitlement-allocation` | `0.1.0a6` | a6 | current (a5 unpublished; never pin it) |
 | `dotmac-release-catalog` | `0.1.0a4` | a4 | current |
 | `dotmac-commercial-agreements` | `0.1.0a4` | a4 | current |

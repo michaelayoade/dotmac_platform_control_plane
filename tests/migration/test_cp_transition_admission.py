@@ -441,6 +441,10 @@ def admission(scratch_db, postgres_url, url_for, tmp_path, monkeypatch, request)
 
         observer = connect(url_for(postgres_url, database), autocommit=True)
         observer.exec_driver_sql(f'ALTER DATABASE "{database}" OWNER TO app_admin')
+        # Withdrawn before the fence, which records the privilege list.
+        observer.exec_driver_sql(
+            f'REVOKE TEMPORARY ON DATABASE "{database}" FROM PUBLIC'
+        )
         connection = connect(scratch_db)
         now = datetime.now(UTC).replace(microsecond=0)
         source = {

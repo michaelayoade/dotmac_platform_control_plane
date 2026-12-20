@@ -98,7 +98,7 @@ PRODUCTION_DEPLOYMENT_LOCK = Path(
     "/var/lock/dotmac_dotmac_vendor_control_plane_deploy.lock"
 )
 RELAY_BOOTSTRAP_SQL_SHA256 = (
-    "e59760696be22f263288dd10c9cbf399fa995fbae0fe03f612b514af06d5f2d1"
+    "48029b390f87bea52fa656cbccfef87bdbc9c207d9c0cf1682525b3f6e3ac6b8"
 )
 
 #: `dotmac_kernel.config.validate_settings` refuses a production `CSRF_SECRET`

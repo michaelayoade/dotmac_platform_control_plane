@@ -21,15 +21,16 @@
 # indistinguishable from the next CORRECTION.
 #
 # Provenance of these bytes:
-#   candidate    deploy/candidates/2026-10-21-deploy-agent-evidence.toml
-#   promoted     2026-10-21, as a COMPOSITION CHANGE, not a deployment
+#   candidate    deploy/candidates/2026-12-20-approvals-definer-search-path.toml
+#   promoted     2026-12-20, as a COMPOSITION CHANGE, not a deployment
 #   record       deploy/descriptor-promotions.json (append-only)
-#   supersedes   deploy/candidates/2026-10-01-controller-key-nonreuse.toml
+#   supersedes   deploy/candidates/2026-10-21-deploy-agent-evidence.toml
 #
-# Vendor v022_deploy_agent replaces v021_issuer_command_receipts with retained
-# deploy-agent evidence and the public host-key registry. The composed-heads CI
-# gate re-derives the complete set. This source composition changes no runtime
-# activation setting and performs no deployment or database operation.
+# Approvals 0.1.0a10 adds `ap_0004_definer_pg_temp` above `ap_0003_withdrawals`:
+# a function-setting hardening revision that changes no table and no grant. The
+# composed-heads CI gate re-derives the complete set. This source composition
+# changes no runtime activation setting and performs no deployment or database
+# operation.
 #
 # The image half is UNCHANGED and deliberately so. `[image]` still names the
 # artifact the application is running and `[assembly].manifest_digest` still
@@ -385,9 +386,17 @@ owner_material = "MIGRATION_DATABASE_URL"
 # 2026-10-21: Vendor v022_deploy_agent replaces v021_issuer_command_receipts.
 # It adds retained deploy-agent receipts and the public host-key registry;
 # no deployment, database application or deploy-agent activation is claimed.
+#
+# 2026-12-20: Approvals 0.1.0a10 adds `ap_0004_definer_pg_temp` on top of
+# `ap_0003_withdrawals`. It sets `search_path = pg_catalog, pg_temp` on the
+# withdrawal functions of the selected planes and refuses an unexpected
+# function or owner. No table, grant or owner changes. Nothing depends on it, so
+# it replaces `ap_0003_withdrawals` as the Approvals head; the count of
+# effective heads is unchanged. Again this declares what the next deployment
+# will run; nothing is deployed.
 expected_heads = [
   "0028_machine_attribution",
-  "ap_0003_withdrawals",
+  "ap_0004_definer_pg_temp",
   "cg_0002_approval_withdrawals",
   "dc_0016_controller_key_nonreuse",
   "ea_0003_platform_audit_log",

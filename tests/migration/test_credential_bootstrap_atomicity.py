@@ -469,6 +469,70 @@ def test_an_app_admin_owned_definer_cannot_alter_a_role(
             conn.commit()
 
 
+def test_the_operation_stores_the_pinned_search_path_and_keeps_owner_and_acl(
+    superuser_url: str, operation: None
+) -> None:
+    """Hardening test: read the stored facts back from the catalogue.
+
+    The exact stored array, the definer flag, the owner and the privilege list
+    are compared as read; nothing is inferred from the file's text.
+    """
+    with _connect(superuser_url) as conn:
+        row = conn.execute(
+            text(
+                "SELECT p.proconfig, p.prosecdef, pg_get_userbyid(p.proowner), "
+                "p.proacl::text FROM pg_proc p "
+                "WHERE p.oid = 'public.bootstrap_dispatcher_credential(text,text)'"
+                "::regprocedure"
+            )
+        ).one()
+    assert list(row[0]) == ["search_path=pg_catalog, pg_temp"]
+    assert row[1] is True
+    assert row[2] == "postgres"
+    # PUBLIC and the online roles hold nothing; only the owner is listed.
+    assert row[3] is not None
+    assert set(row[3].strip("{}").split(",")) == {"postgres=X/postgres"}
+
+
+def _resolution_probe(conn: Connection, name: str, search_path: str) -> str:
+    """Create a definer function that reads `pg_roles` UNQUALIFIED, then call it
+    from a session whose temporary schema holds a same-named relation."""
+    conn.execute(
+        text(
+            f"CREATE OR REPLACE FUNCTION public.{name}() RETURNS text "  # noqa: S608 -- constants only
+            f"LANGUAGE sql SECURITY DEFINER SET search_path = {search_path} "
+            "AS $fn$ SELECT rolname::text FROM pg_roles ORDER BY 1 LIMIT 1 $fn$"
+        )
+    )
+    conn.execute(text("CREATE TEMP TABLE pg_roles (rolname text)"))
+    conn.execute(text("INSERT INTO pg_temp.pg_roles VALUES ('substituted')"))
+    try:
+        return str(conn.execute(text(f"SELECT public.{name}()")).scalar_one())
+    finally:
+        conn.execute(text("DROP TABLE pg_temp.pg_roles"))
+        conn.execute(text(f"DROP FUNCTION public.{name}()"))
+        conn.commit()
+
+
+def test_a_session_temporary_object_does_not_change_name_resolution_for_the_pinned_form(
+    superuser_url: str,
+) -> None:
+    """Hardening test with its own positive control.
+
+    With an empty path the session's temporary schema is searched first, so an
+    unqualified name resolves to the session's own relation there. With the
+    catalogue first and the temporary schema last, the catalogue relation wins.
+    The empty form substituting proves the probe can detect substitution.
+    """
+    with _connect(superuser_url) as conn:
+        assert _resolution_probe(conn, "resolution_probe_old", "''") == "substituted"
+    with _connect(superuser_url) as conn:
+        assert (
+            _resolution_probe(conn, "resolution_probe_new", "pg_catalog, pg_temp")
+            != "substituted"
+        )
+
+
 def test_the_operation_refuses_every_principal_but_its_own(
     superuser_url: str, operation: None, role: str
 ) -> None:

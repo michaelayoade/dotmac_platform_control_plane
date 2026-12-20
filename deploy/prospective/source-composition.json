@@ -1,6 +1,6 @@
 {
   "manifest": {
-    "digest": "sha256:d4591e45227be4f6eb2536f60cdb67f86bd135f15bffbd84a2539238e6b50e10",
+    "digest": "sha256:63ff26b87579ed475486667d88b9044c2c932eed21be50fb10f8c280545329dd",
     "path": "deploy/prospective/product-manifest.json"
   },
   "schema": "ProspectiveSourceComposition.v1"

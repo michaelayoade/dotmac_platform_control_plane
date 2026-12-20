@@ -159,8 +159,12 @@ def _enforce_data_governance(connection: object) -> None:
     refusal names the file to classify it in.
     """
     from vendor_cp.data_governance import enforce_retention
+    from vendor_cp.temp_privilege import enforce_temp_privilege
 
     enforce_retention(connection)  # type: ignore[arg-type]
+    # A restored copy arrives with whatever the dump carried, and a new database
+    # carries the default; both are brought to the same state every deploy.
+    enforce_temp_privilege(connection)  # type: ignore[arg-type]
 
 
 def _run_on_connection(connection: Connection) -> None:

@@ -123,16 +123,17 @@ def test_a_migration_under_a_live_fence_succeeds_and_the_fence_still_holds(
     """
     db = _dbname(scratch_db)
 
-    # Make the scratch database production-shaped. `scratch_db` only hands
-    # `public`'s SCHEMA ownership to `app_admin`; the DATABASE itself is still
-    # owned by the cluster superuser that created it. `fence_writers` requires
-    # `conn`'s `current_user` to be the database owner, a member of the owner,
-    # or a superuser — `app_admin` (the deploy's real identity) is none of
-    # those against a superuser-owned database, and would be refused
-    # `CONNECTION_NOT_OWNER` before touching anything. Reassign ownership as
-    # the superuser first, then fence and restore AS `app_admin` below.
+    # Make the scratch database production-shaped. `scratch_db` creates it
+    # owned by `app_admin`, the deploy's real identity, which `fence_writers`
+    # requires (database owner, member of the owner, or superuser). The
+    # ownership statement below is kept so the shape is stated here, then the
+    # fence and restore run AS `app_admin`.
     with _connect(postgres_url, autocommit=True) as conn:
         conn.execute(text(f'ALTER DATABASE "{db}" OWNER TO app_admin'))
+        # Withdraw temporary-object privilege BEFORE the fence is taken: the
+        # fence records the privilege list and the restore accepts only that
+        # list, so the deploy must find it already withdrawn.
+        conn.execute(text(f'REVOKE TEMPORARY ON DATABASE "{db}" FROM PUBLIC'))
 
     admin_url = url_for(postgres_url, db, user="app_admin")
     app_user_url = url_for(postgres_url, db, user="app_user")

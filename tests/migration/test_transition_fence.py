@@ -757,14 +757,16 @@ def test_a_superuser_writer_is_refused_first(
 def test_a_writer_that_is_a_member_of_the_database_owner_is_refused_before_any_change(
     admin_url: str, db: str
 ) -> None:
-    with _connect(admin_url, autocommit=True) as conn:
-        owner = conn.execute(
-            text("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = :d"),
-            {"d": db},
-        ).scalar_one()
-
+    # The scratch database is owned by the migrator, which the shared-role check
+    # treats separately (see below). This case needs an owner that is NOT the
+    # migrator, so the superuser owns the database for this test's duration.
+    owner = "postgres"
     with _writer_role(admin_url) as w:
         with _connect(admin_url, autocommit=True) as conn:
+            conn.execute(text(f'ALTER DATABASE "{db}" OWNER TO {owner}'))
+            # Changing owner drops the old owner's own grant; state it again, as
+            # the fixture did when the superuser created the database.
+            conn.execute(text(f'GRANT CONNECT ON DATABASE "{db}" TO {MIGRATION_ROLE}'))
             conn.execute(text(f"GRANT {owner} TO {w}"))
         try:
             with _connect(admin_url, autocommit=True) as conn:
@@ -782,6 +784,7 @@ def test_a_writer_that_is_a_member_of_the_database_owner_is_refused_before_any_c
                 assert after_acl == prior_acl, "a refusal must leave the ACL untouched"
         finally:
             with _connect(admin_url, autocommit=True) as conn:
+                conn.execute(text(f'ALTER DATABASE "{db}" OWNER TO {MIGRATION_ROLE}'))
                 conn.execute(text(f"REVOKE {owner} FROM {w}"))
 
 

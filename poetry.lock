@@ -343,14 +343,14 @@ wmi = ["wmi (>=1.5.1) ; platform_system == \"Windows\""]
 
 [[package]]
 name = "dotmac-approvals"
-version = "0.1.0a8"
+version = "0.1.0a10"
 description = "DotMac dual-plane approval policy revisions, content-bound requests and decisions"
 optional = false
 python-versions = ">=3.11,<3.14"
 groups = ["main"]
 files = [
-    {file = "dotmac_approvals-0.1.0a8-py3-none-any.whl", hash = "sha256:f37f02ac98734b6a65690f2f39c839fde9c0cb6545a71e70e090666deb8f01d7"},
-    {file = "dotmac_approvals-0.1.0a8.tar.gz", hash = "sha256:61fee66eded417b43e4eb752a7ce206d08c59238c794b38e8710c7d250f986de"},
+    {file = "dotmac_approvals-0.1.0a10-py3-none-any.whl", hash = "sha256:43f5c2f55e35ed78f88af34583b9d6246e6a4273c1c1c0787eb035b63a26f835"},
+    {file = "dotmac_approvals-0.1.0a10.tar.gz", hash = "sha256:0ee90c827f6e8cd9100a658637f3a954010a2b60cfb79f5fe366682d1e86ed05"},
 ]
 
 [package.dependencies]
@@ -1710,4 +1710,4 @@ standard = ["colorama (>=0.4) ; sys_platform == \"win32\"", "httptools (>=0.5.0)
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.14"
-content-hash = "b6c2d9b9a8f94e60ccb9dd53602929db04368187cbb5f7f122db52693f253ac2"
+content-hash = "b9225c9f9c07b211068e8d7e0157a2ba05c7f16ecfa9658853ff6b0ee8165bee"

@@ -39,7 +39,9 @@ CREATE OR REPLACE FUNCTION public.bootstrap_dispatcher_credential(
 RETURNS text
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = ''
+-- Pinned, with the temporary schema last so it cannot shadow a catalogue
+-- object.
+SET search_path = pg_catalog, pg_temp
 AS $fn$
 DECLARE
     -- The ONE role this operation may touch. A constant rather than an

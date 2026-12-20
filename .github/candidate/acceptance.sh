@@ -414,6 +414,7 @@ test -s native-source-descriptor.toml && test -s native-source.bundle \
 # Fixture construction alone uses direct Alembic, in the INSTALLED HISTORICAL
 # source image. Deployment acceptance below calls the target's native owner.
 psql_admin -c "CREATE DATABASE prodshape OWNER app_admin;" >/dev/null
+psql_admin -c "REVOKE TEMPORARY ON DATABASE prodshape FROM PUBLIC;" >/dev/null
 SCRIPT="
 from alembic import command
 from vendor_cp.migrations import make_alembic_config
@@ -437,7 +438,9 @@ test -s "$WORKDIR/prodshape.dump" || fail "the production-shaped dump is empty"
 # The driver compares both full catalogues and heads to prodshape before it
 # changes ONLY lane B's database owner; the lanes must differ only in DATABASE ownership.
 psql_admin -c "CREATE DATABASE restored_ok OWNER app_admin;" >/dev/null
+psql_admin -c "REVOKE TEMPORARY ON DATABASE restored_ok FROM PUBLIC;" >/dev/null
 psql_admin -c "CREATE DATABASE restored_wrong_owner OWNER app_admin;" >/dev/null
+psql_admin -c "REVOKE TEMPORARY ON DATABASE restored_wrong_owner FROM PUBLIC;" >/dev/null
 for target in restored_ok restored_wrong_owner; do
     psql_admin --dbname "$target" -c "ALTER SCHEMA public OWNER TO app_admin;" >/dev/null
     docker exec -i "$DB_CONTAINER" pg_restore -U postgres \
