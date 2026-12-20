@@ -208,13 +208,12 @@ APPROVALS = "dotmac-approvals"
 A8_NAME = "approvals-a8-kernel-a100"
 A10_NAME = "approvals-a10-kernel-a100"
 A10_VERSION = "0.1.0a10"
-# EXPECTED from the offline version rewrite of the reviewed ref; confirm against
-# the lock job's output before this baseline is relied on.
+# The manifest the protected lock resolution produced from the reviewed ref.
 A10_MANIFEST_SHA256 = "cc8b3233d722f89fbf9096ad8d11054b5c78e0012aaddb4ab7120c9a7b2a6c50"
 A10_MANIFEST_SIZE = 18778
-# PLACEHOLDER: sha256 and size of the lock produced by the protected lock job.
-A10_LOCK_SHA256 = PENDING_SHA256
-A10_LOCK_SIZE = 1
+# sha256 and size of the lock produced by the protected lock resolution.
+A10_LOCK_SHA256 = "3310ab37b5a9cb58961f49733e609018597bdc4cda764ba24a54feeb2494fe94"
+A10_LOCK_SIZE = 155784
 # Release run 50567476974 artifact hashes, to be matched by the lock's files.
 A10_ARCHIVES = {
     "files/dotmac_approvals-0.1.0a10-py3-none-any.whl": (
