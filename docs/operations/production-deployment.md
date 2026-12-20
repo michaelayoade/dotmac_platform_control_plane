@@ -9,8 +9,8 @@ digest-bound release evidence.
 ## Build once and deploy by digest
 
 Production never builds from a checkout. `Build immutable production image`
-runs on a disposable GitHub-hosted runner, uses a BuildKit secret to resolve the
-six exact Forgejo package pins, publishes one SHA-tagged GHCR image, and emits
+runs on a disposable GitHub-hosted runner, builds from the admitted private
+inputs (a named read-only build context; no registry secret), publishes one SHA-tagged GHCR image, and emits
 its immutable registry digest. `Deploy immutable image to production` accepts
 only that digest shape, requires the `production` environment approval, verifies
 the named `vendor-cp-prod` target, and transfers only the deployment adapter.

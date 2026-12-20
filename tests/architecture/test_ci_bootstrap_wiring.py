@@ -1,7 +1,7 @@
-"""Source-only contracts for finite CI inputs and the publication hold.
+"""Source-only contracts for finite CI inputs.
 
 These checks read source; they never import the application or fetch artifacts.
-The later production caller remains unreachable and is not release-qualified.
+The one-image publication route is pinned in `test_image_route.py`.
 """
 
 from __future__ import annotations
@@ -260,40 +260,3 @@ def test_container_uses_readonly_inputs_and_restores_canonical_pair() -> None:
         and node.func.id == "bootstrap_restored_pair"
         for node in ast.walk(functions["shared_install"])
     )
-
-
-def test_production_candidate_hold_precedes_both_trigger_paths_and_secrets() -> None:
-    image = _commands(_text(".github/workflows/production-image.yml"))
-    assert "  workflow_dispatch:" in image and "  workflow_run:" in image
-    jobs = _jobs(image)
-    assert set(jobs) == {"candidate"}
-    candidate = jobs["candidate"]
-    header = candidate.split("    steps:\n", 1)[0]
-    assert "    environment: production" in header
-    assert "github.event_name == 'workflow_dispatch'" in header
-    assert "github.event.workflow_run.conclusion == 'success'" in header
-    assert not re.search(r"\bsecrets\s*(?:\.|\[)", header)
-    first, *later = _steps(candidate)
-    assert first.startswith("name: Hold publication during the finite CI bootstrap\n")
-    assert "if:" not in first and "continue-on-error:" not in first
-    commands = first.split("        run: |\n", 1)[1]
-    assert [line.strip() for line in commands.splitlines() if line.strip()] == [
-        "echo '::error::Publication held: qualify normal producer inputs and "
-        "obtain exact release approval before removing this hold.'",
-        "exit 1",
-    ]
-    assert "uses:" not in first and "secrets" not in first
-    # Failure propagation must keep later legacy caller steps unreachable.
-    allowed_cleanup = {
-        "Retain native artifact acceptance evidence",
-        "Remove the disposable historical test image",
-    }
-    for step in later:
-        if re.search(r"^        if:", step, re.MULTILINE):
-            assert step.splitlines()[0].removeprefix("name: ") in allowed_cleanup
-            assert "secrets" not in step and "checkout@" not in step
-            assert "docker build" not in step and "docker push" not in step
-    rest = "\n".join(later)
-    assert "uses: actions/checkout@" in rest
-    assert "FORGEJO_READ_TOKEN: ${{ secrets.FORGEJO_READ_TOKEN }}" in rest
-    assert "docker buildx build" in rest

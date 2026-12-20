@@ -825,9 +825,16 @@ def test_the_deploy_names_the_image_revision_rather_than_assuming_the_tip() -> N
 def test_the_candidate_build_still_requires_the_tip() -> None:
     """Require candidate builds to use the current protected-main revision.
     Deployment may reuse accepted history; a new build must use the selected tip.
+
+    The workflow no longer resolves main itself: the gate admits only the commit
+    the run started from, and both the start and the step before the push read
+    the live tip from the API. The behaviour is tested in `test_image_route.py`
+    (a main one merge ahead is refused at both points, with each guard removed).
+    The CI check is made against that same admitted revision.
     """
-    assert 'current_main="$(git rev-parse HEAD)"' in IMAGE
-    assert '--expect-head "${{ steps.select.outputs.current_main }}"' in IMAGE
+    gate = (ROOT / ".github/candidate/release_route_gate.py").read_text("utf-8")
+    assert "git/ref/heads/main" in gate and "refs/remotes" not in gate
+    assert '--expect-head "${{ steps.select.outputs.source_sha }}"' in IMAGE
 
 
 # ── the acceptance battery covers what it claims to ─────────────────────────

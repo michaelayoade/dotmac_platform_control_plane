@@ -65,7 +65,8 @@ Source acceptance requires negative metadata/archive/identity/credential tests,
 shared-installer restoration checks and every ordinary hosted gate. Live
 activation then requires a reviewed packet for the main-restricted environment,
 dedicated credential custody, alternate-ref refusal, one producer dispatch and
-all six admitted consumers. Publication remains unconditionally held. Retire
+all admitted consumers, the image workflow among them. Publication is open for
+one reviewed merge commit only and closes itself at the next merge. Retire
 the finite route only after that evidence; separately admit and requalify a18.
 
 ## Reviewed baselines
