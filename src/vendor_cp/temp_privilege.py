@@ -11,10 +11,10 @@ This module owns two things:
   `TEMPORARY` is already withdrawn. Otherwise it revokes `TEMPORARY` on the
   current database from `PUBLIC` and from each online role by name, then reads
   back whether each role still holds it (through any path, inherited or
-  granted) and refuses if one does. It receives a connection inside the caller's transaction and
-  neither opens nor commits one, so a refusal rolls the whole composed upgrade
-  back. `alembic/env.py` calls it on the deploy path only, beside
-  `enforce_retention`.
+  granted) and refuses if one does. It receives a connection inside the
+  caller's transaction and neither opens nor commits one, so a refusal rolls
+  the whole composed upgrade back. `alembic/env.py` calls it on the deploy
+  path only, beside `enforce_retention`.
 * :data:`TEMP_ROLES`, the roles it speaks for.
 
 It is idempotent: a second run changes nothing and reads back the same answer.
