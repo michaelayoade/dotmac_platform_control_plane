@@ -40,7 +40,7 @@ python = ">=3.12,<3.14"
 # No copied kernel modules, no import-path shims.
 #
 # a100 is the truthful COMPOSED FLOOR (`scripts/kernel_floor.py`): Control a17
-# and Approvals a8 each declare `dotmac-kernel >=0.1.0a100`, and the pin equals
+# and Approvals a10 each declare `dotmac-kernel >=0.1.0a100`, and the pin equals
 # the highest floor anything composed declares. It is NOT the final kernel
 # state and is NOT independently adoptable: a98, a99 and a100 all reach a
 # product-owned PostgreSQL driver on the public `create_app` import path
@@ -125,13 +125,13 @@ dotmac-entitlement-allocation = { version = "0.1.0a6", source = "forgejo" }
 # protected `kernel-lock.yml` run 36239987393.
 #
 # a10 (a9 adds exports only, no migration) adds `ap_0004_definer_pg_temp`,
-# which pins the search path of the platform withdrawal function to
-# `pg_catalog, pg_temp` and refuses to run against unexpected functions or
-# owners in `mod_approvals`. Kernel floor unchanged at `>=0.1.0a100`. Oracles:
-# tag `dotmac-approvals-v0.1.0a10`, wheel sha256
-# `43f5c2f55e35ed78f88af34583b9d6246e6a4273c1c1c0787eb035b63a26f835`. The
-# version below is moved by the protected `kernel-lock.yml` dispatch, which
-# edits only the version string and resolves the lock against the index.
+# which sets `search_path = pg_catalog, pg_temp` on the withdrawal functions of
+# the selected planes and refuses an unexpected function or owner in
+# `mod_approvals`. Kernel floor unchanged at `>=0.1.0a100`. Oracles:
+# tag `dotmac-approvals-v0.1.0a10`, tag object
+# `66beb423d7d33d0a8235c254ee6d00f31c19d37d`, peeled commit
+# `b59c812cda831a6cc98945edc07a11448fff2531`, release run 50567476974, wheel
+# `43f5c2f55e35ed78f88af34583b9d6246e6a4273c1c1c0787eb035b63a26f835`.
 dotmac-approvals = { version = "0.1.0a8", source = "forgejo" }
 # The platform-only owner of deployment identity, desired state, immutable
 # plans, rollouts and authenticated observations (ADR-0011). Atomic: it declares
