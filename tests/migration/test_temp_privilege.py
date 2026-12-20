@@ -237,7 +237,7 @@ def test_a_fenced_deploy_with_the_privilege_present_refuses_and_the_fence_restor
     proof = _fence(owned_by_migrator)
     result = _deploy(owned_by_migrator, postgres_url, url_for)
     assert result.returncode != 0
-    assert "TEMPORARY" in result.stderr + result.stdout
+    assert "fenced" in result.stderr + result.stdout
     _restore(owned_by_migrator, proof)
     with _connect(owned_by_migrator) as conn:
         assert _online_can_connect(conn)

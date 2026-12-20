@@ -9,17 +9,15 @@ This module owns two things:
 
 * :func:`enforce_temp_privilege` reads first and changes nothing when
   `TEMPORARY` is already withdrawn. Otherwise it revokes `TEMPORARY` on the
-  current database
-  from `PUBLIC` and from each online role by name, then reads back whether each
-  role still holds it (through any path, inherited or granted) and refuses if
+  current database from `PUBLIC` and from each online role by name, then reads
+  back whether each role still holds it (through any path, inherited or granted) and refuses if
   one does. It receives a connection inside the caller's transaction and
   neither opens nor commits one, so a refusal rolls the whole composed upgrade
   back. `alembic/env.py` calls it on the deploy path only, beside
   `enforce_retention`.
 * :data:`TEMP_ROLES`, the roles it speaks for.
 
-It is idempotent: a second run revokes what is already revoked and reads back
-the same answer.
+It is idempotent: a second run changes nothing and reads back the same answer.
 
 The migrator owns the database, which is what makes the revoke legal. The
 migrator is not an online role and keeps its own implicit rights.

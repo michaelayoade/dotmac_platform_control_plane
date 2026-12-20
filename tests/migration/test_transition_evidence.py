@@ -209,7 +209,7 @@ def test_genesis_baseline_and_target_state_around_a_real_fenced_migration(
 
     # Make the scratch database production-shaped, exactly as
     # test_fenced_migration.py does: `scratch_db` only hands `public`'s
-    # SCHEMA to `app_admin`; the DATABASE itself is still superuser-owned.
+    # SCHEMA to `app_admin`, and the database is created owned by `app_admin`.
     with _connect(postgres_url, autocommit=True) as conn:
         conn.execute(text(f'ALTER DATABASE "{db}" OWNER TO app_admin'))
         # Withdraw temporary-object privilege BEFORE the fence is taken: the

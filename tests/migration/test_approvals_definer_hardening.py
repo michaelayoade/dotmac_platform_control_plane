@@ -6,7 +6,7 @@ Every state here is derived from this repository's own migration lineage. The
 used on a disposable scratch database only), and the "after" state is the
 composed upgrade. Nothing names a live revision or a live database.
 
-Proofs, in the order they are numbered in the adoption plan:
+Proofs:
 
 1. A database at the previous revision, holding rows, is dumped, restored and
    upgraded: only the one revision runs and every row is unchanged.
