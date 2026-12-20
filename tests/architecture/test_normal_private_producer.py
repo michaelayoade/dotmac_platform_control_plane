@@ -80,7 +80,14 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     for directory, manifest in ((snapshot, current), (historical, past)):
         (directory / "pyproject.toml").write_bytes(manifest)
         (directory / "poetry.lock").write_bytes(lock)
-    monkeypatch.setattr(producer, "CURRENT_MANIFEST", owner.sha256_hex(current))
+    monkeypatch.setattr(
+        baseline,
+        "BOOTSTRAP_PAIR_HASHES",
+        {
+            "bootstrap-main": owner.sha256_hex(current),
+            "historical": owner.sha256_hex(past),
+        },
+    )
     monkeypatch.setattr(producer, "HISTORICAL_MANIFEST", owner.sha256_hex(past))
     monkeypatch.setattr(baseline, "LOCK_SHA256", owner.sha256_hex(lock))
     hashes = {
