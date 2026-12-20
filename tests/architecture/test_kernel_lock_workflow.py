@@ -2542,6 +2542,12 @@ def test_no_declared_dependency_input_is_interpolated_into_a_shell_script() -> N
     Every new value must cross through step-level `env:`."""
 
     text = WORKFLOW.read_text(encoding="utf-8")
+    # Only the display-only `run-name` block is excluded; every other line,
+    # in any shell step, is still held to the rule.
+    before, rest = text.split("\nrun-name: >-\n", 1)
+    shown, after = rest.split("\n\non:\n", 1)
+    assert all(line.startswith("  ") for line in shown.splitlines()), shown
+    text = before + "\n\non:\n" + after
     for name in ("inputs.dependency", "inputs.dependency_from", "inputs.dependency_to"):
         for line in text.splitlines():
             if name in line:
