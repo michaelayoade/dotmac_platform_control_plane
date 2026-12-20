@@ -10,8 +10,8 @@ This module owns two things:
 * :func:`enforce_temp_privilege` reads first and changes nothing when
   `TEMPORARY` is already withdrawn. Otherwise it revokes `TEMPORARY` on the
   current database from `PUBLIC` and from each online role by name, then reads
-  back whether each role still holds it (through any path, inherited or granted) and refuses if
-  one does. It receives a connection inside the caller's transaction and
+  back whether each role still holds it (through any path, inherited or
+  granted) and refuses if one does. It receives a connection inside the caller's transaction and
   neither opens nor commits one, so a refusal rolls the whole composed upgrade
   back. `alembic/env.py` calls it on the deploy path only, beside
   `enforce_retention`.
