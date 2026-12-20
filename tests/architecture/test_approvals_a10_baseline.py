@@ -3,9 +3,9 @@
 A baseline is selected only from the exact (manifest sha256, lock sha256) pair.
 These tests plant the refusals: near-miss and mixed pairs, a changed byte, the
 unfilled placeholder, a bootstrap path that must not take the new pair, and the
-a8 baseline that must keep working unchanged. The a10 pair itself does not exist
-until the protected lock job has produced it, so a SYNTHETIC pair is derived
-from the repository's current pair and registered through the module constants.
+a8 baseline that must keep working unchanged. Where a test needs a pair other
+than the repository's own, a SYNTHETIC pair is derived from the repository's
+current pair and registered through the module constants.
 """
 
 from __future__ import annotations
