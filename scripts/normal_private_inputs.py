@@ -27,6 +27,7 @@ REPOSITORY = baseline.REPOSITORY
 REPOSITORY_ID = 1317527604
 WORKFLOW = ".github/workflows/private-artifact-produce.yml"
 SCHEMA = "dotmac.cp-private-inputs/1"
+SCHEMA_V2 = "dotmac.cp-private-inputs/2"
 ORIGIN_SCHEMA = "dotmac.cp-private-input-admission/1"
 MAX_ARCHIVE = 16 * 1024 * 1024
 MAX_UNPACKED = 32 * 1024 * 1024
@@ -91,7 +92,9 @@ def profile_document(value: Any) -> dict[str, str]:
     return dict(value)
 
 
-def fixed_files() -> dict[str, tuple[str, int]]:
+def fixed_files(baseline_id: str | None = None) -> dict[str, tuple[str, int]]:
+    if baseline_id is not None:
+        return dict(baseline.normal_definition(baseline_id)["files"])
     # Only reviewed archives and canonical pairs are inherited, never old pages.
     return {
         name: record
@@ -100,14 +103,19 @@ def fixed_files() -> dict[str, tuple[str, int]]:
     }
 
 
-def data_names() -> set[str]:
-    return set(fixed_files()) | {
+def data_names(baseline_id: str | None = None) -> set[str]:
+    return set(fixed_files(baseline_id)) | {
         f"upstream-pages/{name}.html" for name in baseline.PRIVATE
     }
 
 
-def receipt(binding: Any, profile: dict[str, str]) -> dict[str, str]:
+def receipt(
+    binding: Any, profile: dict[str, str], baseline_id: str | None = None
+) -> dict[str, str]:
     require(isinstance(binding, dict), "binding is not an object")
+    definition = (
+        baseline.normal_definition(baseline_id) if baseline_id is not None else None
+    )
     expected = {
         "repository": REPOSITORY,
         "reviewed-pr": binding.get("reviewed-pr"),
@@ -120,8 +128,12 @@ def receipt(binding: Any, profile: dict[str, str]) -> dict[str, str]:
         "workflow-ref": f"{REPOSITORY}/{WORKFLOW}@refs/heads/main",
         "workflow-sha": profile["producer_sha"],
         "workflow-file-sha256": profile["workflow_sha256"],
-        "manifest-sha256": baseline.BOOTSTRAP_PAIR_HASHES["bootstrap-main"],
-        "lock-sha256": baseline.LOCK_SHA256,
+        "manifest-sha256": definition["manifest"]
+        if definition is not None
+        else baseline.BOOTSTRAP_PAIR_HASHES["bootstrap-main"],
+        "lock-sha256": definition["lock"]
+        if definition is not None
+        else baseline.LOCK_SHA256,
     }
     require(
         isinstance(expected["reviewed-pr"], str)
@@ -138,23 +150,33 @@ def receipt(binding: Any, profile: dict[str, str]) -> dict[str, str]:
 
 
 def manifest_document(document: Any, profile: dict[str, str]) -> dict[str, Any]:
+    require(isinstance(document, dict), "normal manifest must be an object")
+    schema = document.get("schema")
     require(
-        isinstance(document, dict)
-        and set(document) == {"schema", "binding", "excluded_kernel", "files"},
+        isinstance(schema, str) and schema in {SCHEMA, SCHEMA_V2},
+        "normal manifest schema differs",
+    )
+    selected = document.get("baseline_id") if schema == SCHEMA_V2 else None
+    if schema == SCHEMA_V2:
+        baseline.normal_definition(selected)
+    require(
+        set(document)
+        == {"schema", "binding", "excluded_kernel", "files"}
+        | ({"baseline_id"} if schema == SCHEMA_V2 else set()),
         "normal manifest shape differs",
     )
-    require(
-        document["schema"] == SCHEMA and document["excluded_kernel"] == "0.1.0a99",
-        "normal manifest schema/excluded kernel differs",
-    )
-    receipt(document["binding"], profile)
+    require(document["excluded_kernel"] == "0.1.0a99", "excluded kernel differs")
+    receipt(document["binding"], profile, selected)
+    fixed = fixed_files(selected)
     files = document["files"]
     require(
-        isinstance(files, dict) and set(files) == data_names(),
+        isinstance(files, dict) and set(files) == data_names(selected),
         "normal file closure differs",
     )
     require(
-        len(fixed_files()) == 20 and len(files) == 27, "reviewed tuple is not closed"
+        len(fixed) == (22 if selected is not None else 20)
+        and len(files) == (29 if selected is not None else 27),
+        "reviewed tuple is not closed",
     )
     for name, record in files.items():
         require(
@@ -168,9 +190,9 @@ def manifest_document(document: Any, profile: dict[str, str]) -> dict[str, Any]:
             and 0 < record["size"] <= MAX_UNPACKED,
             "file record is unbounded",
         )
-        if name in fixed_files():
+        if name in fixed:
             require(
-                (record["sha256"], record["size"]) == fixed_files()[name],
+                (record["sha256"], record["size"]) == fixed[name],
                 "reviewed archive/pair bytes differ",
             )
         else:
@@ -264,9 +286,32 @@ def archive_members(
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             members = archive.infolist()
             require(
-                len(members) == 28
-                and {item.filename for item in members}
-                == data_names() | {"normal-inputs.json"},
+                len(members) <= 30
+                and len({item.filename for item in members}) == len(members)
+                and all(
+                    re.fullmatch(r"[A-Za-z0-9_./-]+", item.filename)
+                    and not Path(item.filename).is_absolute()
+                    and ".." not in Path(item.filename).parts
+                    and Path(item.filename).as_posix() == item.filename
+                    for item in members
+                ),
+                "ZIP closure/duplicates differ",
+            )
+            require(
+                "normal-inputs.json" in {item.filename for item in members},
+                "normal manifest unavailable",
+            )
+            manifest_info = archive.getinfo("normal-inputs.json")
+            require(manifest_info.file_size <= MAX_JSON, "JSON exceeds bound")
+            with archive.open(manifest_info) as stream:
+                document = manifest_document(
+                    json_document(stream.read(MAX_JSON + 1)), profile
+                )
+            selected = document.get("baseline_id")
+            fixed = fixed_files(selected)
+            require(
+                {item.filename for item in members}
+                == data_names(selected) | {"normal-inputs.json"},
                 "ZIP closure/duplicates differ",
             )
             require(
@@ -288,7 +333,7 @@ def archive_members(
                         if item.filename == "normal-inputs.json"
                         else MAX_PAGE
                         if item.filename.startswith("upstream-pages/")
-                        else fixed_files()[item.filename][1]
+                        else fixed[item.filename][1]
                     ),
                     "unsafe ZIP file type/mode/size",
                 )
@@ -499,7 +544,23 @@ def verify_inputs(inputs: Path) -> dict[str, Any]:
     a standalone origin JSON document cannot authenticate its own claims.
     """
     require(inputs.is_dir() and not inputs.is_symlink(), "normal input root refused")
-    expected = data_names() | {"normal-inputs.json", "normal-origin.json"}
+    manifest_path = inputs / "normal-inputs.json"
+    require(
+        not manifest_path.is_symlink()
+        and manifest_path.is_file()
+        and manifest_path.stat().st_size <= MAX_JSON,
+        "normal manifest unavailable",
+    )
+    raw_document = json_document(manifest_path.read_bytes())
+    # Select a trusted definition; validate the full document with its origin below.
+    selected = (
+        raw_document.get("baseline_id")
+        if raw_document.get("schema") == SCHEMA_V2
+        else None
+    )
+    if raw_document.get("schema") == SCHEMA_V2:
+        baseline.normal_definition(selected)
+    expected = data_names(selected) | {"normal-inputs.json", "normal-origin.json"}
     actual = set()
     for path in inputs.rglob("*"):
         name = path.relative_to(inputs).as_posix()
@@ -553,6 +614,40 @@ def verify_inputs(inputs: Path) -> dict[str, Any]:
     return origin
 
 
+def install_pair(inputs: Path, manifest: bytes, lock: bytes) -> dict[str, Any]:
+    document = json_document((inputs / "normal-inputs.json").read_bytes())
+    selected = document.get("baseline_id")
+    if selected is None:
+        return baseline.bootstrap_pair(manifest, lock)
+    baseline.normal_definition(selected)
+    identity = (baseline.owner.sha256_hex(manifest), baseline.owner.sha256_hex(lock))
+    if identity == (baseline.NORMAL_A18_MANIFEST, baseline.NORMAL_A18_LOCK):
+        baseline.closed_plan(manifest, lock, baseline_id=selected)
+        return baseline.tomllib.loads(lock.decode())
+    # Compatibility main and the historical lane keep their own declared a17 pair.
+    if identity[0] in baseline.MANIFEST_SHA256S and identity[1] == baseline.LOCK_SHA256:
+        baseline.closed_plan(manifest, lock)
+        return baseline.tomllib.loads(lock.decode())
+    return baseline.bootstrap_pair(manifest, lock)
+
+
+def install_index(inputs: Path, index: Path) -> None:
+    document = json_document((inputs / "normal-inputs.json").read_bytes())
+    selected = document.get("baseline_id")
+    if selected is None:
+        baseline.bootstrap_index(inputs, index)
+        return
+    definition = baseline.normal_definition(selected)
+    versions = {name: [value] for name, value in baseline.PRIVATE.items()}
+    versions["dotmac-deployment-control"].append(
+        definition["private"]["dotmac-deployment-control"]
+    )
+    versions[baseline.owner.KERNEL].append("0.1.0a99")
+    baseline.bootstrap_index(
+        inputs, index, members=definition["files"], versions=versions
+    )
+
+
 def install(inputs: Path, only_main: bool = False) -> None:
     if (inputs / "normal-origin.json").exists() or (
         inputs / "normal-origin.json"
@@ -563,6 +658,8 @@ def install(inputs: Path, only_main: bool = False) -> None:
             only_main,
             verify_inputs=verify_inputs,
             origin="PROTECTED_MAIN_PRIVATE_INPUTS",
+            pair_validator=lambda manifest, lock: install_pair(inputs, manifest, lock),
+            index_builder=lambda source, index: install_index(source, index),
         )
     else:
         baseline.bootstrap_install(inputs, only_main)

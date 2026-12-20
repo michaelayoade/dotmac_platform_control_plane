@@ -332,6 +332,9 @@ def test_actual_index_credential_channels_refuse(key: str, tmp_path: Path) -> No
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize(
+    "lane", ["finite", "normal-a17", "normal-a18", "normal-historical"]
+)
 @pytest.mark.parametrize("only_main", [False, True])
 @pytest.mark.parametrize("installer_fails", [False, True])
 def test_installer_restores_pair_and_closes_server_in_both_outcomes(
@@ -339,6 +342,7 @@ def test_installer_restores_pair_and_closes_server_in_both_outcomes(
     tmp_path: Path,
     only_main: bool,
     installer_fails: bool,
+    lane: str,
 ) -> None:
     manifest = (
         '[[tool.poetry.source]]\nname = "forgejo"\nurl = "'
@@ -427,11 +431,32 @@ def test_installer_restores_pair_and_closes_server_in_both_outcomes(
             raise subprocess.CalledProcessError(1, command)
 
     monkeypatch.setattr(producer.subprocess, "run", fail)
+    validated = []
+
+    def install() -> None:
+        if lane == "finite":
+            producer.bootstrap_install(tmp_path / "synthetic-inputs", only_main)
+        else:
+
+            def validate(actual_manifest: bytes, actual_lock: bytes) -> None:
+                assert (actual_manifest, actual_lock) == (manifest, lock)
+                validated.append(lane)
+
+            producer.shared_install(
+                tmp_path / "synthetic-inputs",
+                only_main,
+                verify_inputs=lambda inputs: {},
+                origin="PROTECTED_MAIN_PRIVATE_INPUTS",
+                pair_validator=validate,
+                index_builder=lambda *args: None,
+            )
+
     if installer_fails:
         with pytest.raises(subprocess.CalledProcessError):
-            producer.bootstrap_install(tmp_path / "synthetic-inputs", only_main)
+            install()
     else:
-        producer.bootstrap_install(tmp_path / "synthetic-inputs", only_main)
+        install()
+    assert validated == ([] if lane == "finite" else [lane])
     assert len(commands) == 1
     assert (tmp_path / "pyproject.toml").read_bytes() == manifest
     assert (tmp_path / "poetry.lock").read_bytes() == lock
@@ -474,7 +499,7 @@ def test_installer_dispatch_keeps_private_sdists_opaque() -> None:
         "--no-interaction",
         "--no-ansi",
     ]
-    assert "bootstrap_restored_pair(manifest, lock)" in text
+    assert "bootstrap_restored_pair(manifest, lock, pair_validator)" in text
     assert '"--only", "main", "--no-root"' in text
     assert '"lock"' not in text
     choices = next(

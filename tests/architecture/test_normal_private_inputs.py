@@ -16,7 +16,7 @@ import warnings
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -171,6 +171,159 @@ class NormalInputsTests(unittest.TestCase):
             for name, (digest, size) in records.items():
                 document["files"][name] = {"sha256": digest, "size": size}
             consumer.manifest_document(document, self.profile)
+
+    def v2_fixture(self):
+        selected = consumer.baseline.NORMAL_A18_ID
+        fixed = self.real_fixed(selected)
+        payloads = {
+            name: ("synthetic v2:" + name).encode()
+            for name in set(fixed)
+            | {f"upstream-pages/{name}.html" for name in consumer.baseline.PRIVATE}
+        }
+        document = copy.deepcopy(self.document)
+        document.update(schema=consumer.SCHEMA_V2, baseline_id=selected)
+        document["binding"].update(
+            {
+                "manifest-sha256": consumer.baseline.NORMAL_A18_MANIFEST,
+                "lock-sha256": consumer.baseline.NORMAL_A18_LOCK,
+            }
+        )
+        document["files"] = {
+            name: {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+            for name, data in payloads.items()
+        }
+        synthetic_fixed = {
+            name: (document["files"][name]["sha256"], document["files"][name]["size"])
+            for name in fixed
+        }
+        return payloads, document, synthetic_fixed
+
+    def test_v2_trusted_union_and_schema_are_exact(self):
+        selected = consumer.baseline.NORMAL_A18_ID
+        records = self.real_fixed(selected)
+        self.assertEqual(len(records), 22)
+        self.assertEqual(sum(name.startswith("files/") for name in records), 18)
+        self.assertEqual(
+            records["pairs/historical/poetry.lock"],
+            self.real_fixed()["pairs/historical/poetry.lock"],
+        )
+        payloads, document, fixed = self.v2_fixture()
+        with patch.object(consumer, "fixed_files", return_value=fixed):
+            data = self.archive(payloads=payloads, document=document)
+            self.assertEqual(
+                len(consumer.archive_members(data, self.artifact, self.profile)), 30
+            )
+            for key, value in (
+                ("schema", "dotmac.cp-private-inputs/3"),
+                ("schema", []),
+                ("baseline_id", "unknown"),
+                ("baseline_id", None),
+            ):
+                changed = dict(document, **{key: value})
+                with (
+                    self.subTest(key=key, value=value),
+                    self.assertRaises(consumer.Refusal),
+                ):
+                    consumer.manifest_document(changed, self.profile)
+            v1 = dict(document, schema=consumer.SCHEMA)
+            with self.assertRaises(consumer.Refusal):
+                consumer.manifest_document(v1, self.profile)
+
+    def test_v2_mounted_closure_rechecks_and_index_offers_both_control_versions(self):
+        payloads, document, fixed = self.v2_fixture()
+        self.payloads, self.document = payloads, document
+        with patch.object(consumer, "fixed_files", return_value=fixed):
+            out, origin = self.admitted()
+            self.assertEqual(consumer.verify_inputs(out), origin)
+            index = self.root / "index"
+            consumer.install_index(out, index)
+            page = (
+                index / "baseline/simple/dotmac-deployment-control/index.html"
+            ).read_text()
+            self.assertIn("0.1.0a17-py3-none-any.whl", page)
+            self.assertIn("0.1.0a18-py3-none-any.whl", page)
+            self.assertEqual(len(list((index / "baseline/files").iterdir())), 18)
+            (out / "pairs/historical/poetry.lock").write_bytes(b"changed")
+            with self.assertRaises(consumer.Refusal):
+                consumer.verify_inputs(out)
+
+    def test_v2_refuses_cross_baseline_missing_historical_extra_and_tampering(self):
+        payloads, document, fixed = self.v2_fixture()
+        with patch.object(consumer, "fixed_files", return_value=fixed):
+            for key, value in (
+                ("manifest-sha256", self.binding["manifest-sha256"]),
+                ("lock-sha256", self.binding["lock-sha256"]),
+            ):
+                changed = copy.deepcopy(document)
+                changed["binding"][key] = value
+                with self.subTest(key=key), self.assertRaises(consumer.Refusal):
+                    consumer.manifest_document(changed, self.profile)
+            historical = "files/dotmac_deployment_control-0.1.0a17.tar.gz"
+            missing = dict(payloads)
+            missing.pop(historical)
+            changed_bytes = dict(payloads, **{historical: b"tampered"})
+            for values, extra in (
+                (missing, None),
+                (changed_bytes, None),
+                (payloads, [("../escape", b"unsafe")]),
+                (payloads, [("files/extra", b"extra")]),
+            ):
+                with self.assertRaises(consumer.Refusal):
+                    consumer.archive_members(
+                        self.archive(payloads=values, document=document, extra=extra),
+                        self.artifact,
+                        self.profile,
+                    )
+            changed = copy.deepcopy(document)
+            names = ["pairs/bootstrap-main/poetry.lock", "pairs/historical/poetry.lock"]
+            changed["files"][names[0]], changed["files"][names[1]] = (
+                changed["files"][names[1]],
+                changed["files"][names[0]],
+            )
+            with self.assertRaises(consumer.Refusal):
+                consumer.manifest_document(changed, self.profile)
+
+    def test_v2_zip_rejects_duplicate_manifest_and_oversized_json(self):
+        payloads, document, fixed = self.v2_fixture()
+        with patch.object(consumer, "fixed_files", return_value=fixed):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                data = self.archive(
+                    payloads=payloads,
+                    document=document,
+                    extra=[("normal-inputs.json", json.dumps(document).encode())],
+                )
+            with self.assertRaises(consumer.Refusal):
+                consumer.archive_members(data, self.artifact, self.profile)
+            oversized = dict(document, padding="x" * consumer.MAX_JSON)
+            with self.assertRaises(consumer.Refusal):
+                consumer.archive_members(
+                    self.archive(payloads=payloads, document=oversized),
+                    self.artifact,
+                    self.profile,
+                )
+            duplicate = (
+                json.dumps(document)
+                .replace(
+                    '"schema":', '"schema": "dotmac.cp-private-inputs/2", "schema":', 1
+                )
+                .encode()
+            )
+            with self.assertRaises(consumer.Refusal):
+                consumer.json_document(duplicate)
+
+    def test_v2_exact_tuple_cannot_be_redefined_by_manifest(self):
+        _, document, _ = self.v2_fixture()
+        with patch.object(consumer, "fixed_files", side_effect=self.real_fixed):
+            for name, (digest, size) in self.real_fixed(
+                consumer.baseline.NORMAL_A18_ID
+            ).items():
+                document["files"][name] = {"sha256": digest, "size": size}
+            consumer.manifest_document(document, self.profile)
+            name = "files/dotmac_deployment_control-0.1.0a18.tar.gz"
+            document["files"][name]["sha256"] = "f" * 64
+            with self.assertRaises(consumer.Refusal):
+                consumer.manifest_document(document, self.profile)
 
     def test_profile_is_closed_and_typed(self):
         self.assertEqual(consumer.profile_document(self.profile), self.profile)
@@ -499,6 +652,8 @@ class NormalInputsTests(unittest.TestCase):
                 True,
                 verify_inputs=consumer.verify_inputs,
                 origin="PROTECTED_MAIN_PRIVATE_INPUTS",
+                pair_validator=ANY,
+                index_builder=ANY,
             )
         with patch.object(consumer.baseline, "bootstrap_install") as finite:
             consumer.install(self.root / "finite")
@@ -770,3 +925,71 @@ class NormalInputsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NormalPairSelectionTests(unittest.TestCase):
+    def test_v1_rejects_a18_before_install_and_v2_retains_main17(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            inputs = Path(temporary)
+            (inputs / "normal-inputs.json").write_text(
+                json.dumps({"schema": consumer.SCHEMA})
+            )
+            with self.assertRaises(consumer.Refusal):
+                consumer.install_pair(
+                    inputs, b"synthetic a18 manifest", b"synthetic a18 lock"
+                )
+            (inputs / "normal-inputs.json").write_text(
+                json.dumps(
+                    {
+                        "schema": consumer.SCHEMA_V2,
+                        "baseline_id": consumer.baseline.NORMAL_A18_ID,
+                    }
+                )
+            )
+            manifest = (ROOT / "pyproject.toml").read_bytes()
+            lock = (ROOT / "poetry.lock").read_bytes()
+            parsed = consumer.install_pair(inputs, manifest, lock)
+            private = {
+                row["name"]: row["version"]
+                for row in parsed["package"]
+                if row["name"] in consumer.baseline.PRIVATE
+            }
+            self.assertEqual(private, consumer.baseline.PRIVATE)
+            with self.assertRaises(consumer.Refusal):
+                consumer.install_pair(inputs, manifest, b"cross-baseline lock")
+
+    def test_v2_pair_selector_uses_exact_candidate_and_historical_validators(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            inputs = Path(temporary)
+            (inputs / "normal-inputs.json").write_text(
+                json.dumps(
+                    {
+                        "schema": consumer.SCHEMA_V2,
+                        "baseline_id": consumer.baseline.NORMAL_A18_ID,
+                    }
+                )
+            )
+            candidate = (b"synthetic candidate", b"[metadata]\n")
+            with (
+                patch.object(
+                    consumer.baseline,
+                    "NORMAL_A18_MANIFEST",
+                    hashlib.sha256(candidate[0]).hexdigest(),
+                ),
+                patch.object(
+                    consumer.baseline,
+                    "NORMAL_A18_LOCK",
+                    hashlib.sha256(candidate[1]).hexdigest(),
+                ),
+                patch.object(consumer.baseline, "closed_plan") as validate,
+            ):
+                consumer.install_pair(inputs, *candidate)
+                validate.assert_called_once_with(
+                    *candidate, baseline_id=consumer.baseline.NORMAL_A18_ID
+                )
+            historical = (b"synthetic historical", b"synthetic old lock")
+            with patch.object(
+                consumer.baseline, "bootstrap_pair", return_value={}
+            ) as validate:
+                consumer.install_pair(inputs, *historical)
+                validate.assert_called_once_with(*historical)

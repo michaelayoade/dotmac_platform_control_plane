@@ -64,7 +64,7 @@ jobs:
                           data = response.read(item["size"] + 1)
                       break
                   except urllib.error.HTTPError as error:
-                      if error.code != 503 or attempt == 2:
+                      if error.code not in {500, 502, 503, 504} or attempt == 2:
                           raise
                       error.close()
                   except TimeoutError:

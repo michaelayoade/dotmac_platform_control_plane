@@ -2646,8 +2646,8 @@ def test_transit_custody_against_real_openbao(tmp_path: Any) -> None:
         )
         with pytest.raises(transit_custody.FoundationBindingsUnavailable):
             custody.authorization_sign(message)
-        kit.revoke_accessor(accessor)
-        assert kit.accessor_is_gone(accessor)
+        # Both permitted uses succeeded; prove OpenBao's lazy revocation finishes.
+        kit.wait_accessor_gone(accessor)
 
         # Server-side use limit: the third use of a 2-use token is refused.
         limited, _ = kit.mint()
@@ -2929,9 +2929,8 @@ class _TransitExternal:
             ],
             stdin=token.encode() + b"\n",
         )  # fmt: skip
-        # Revoke the issuance token and read back that it is gone.
-        self.harness.kit.revoke_accessor(self.accessor)
-        assert self.harness.kit.accessor_is_gone(self.accessor)
+        # Successful issuance consumed both signs; prove lazy revocation finishes.
+        self.harness.kit.wait_accessor_gone(self.accessor)
         db.expire_all()
         return db.execute(
             select(Rollout.id).where(Rollout.plan_id == plan.id)

@@ -153,7 +153,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
             in (home / ".netrc").read_text()
         )
         state["calls"].append((dict(plan), dict(expected_artifacts)))
-        supplemental = plan == {owner.KERNEL: producer.EXCLUDED_KERNEL}
+        supplemental = plan.get(owner.KERNEL) == producer.EXCLUDED_KERNEL
         if supplemental and state["fault"] == "supplement-refused":
             raise owner.Refusal("synthetic supplementary refusal")
         (out / "files").mkdir(parents=True)
@@ -342,3 +342,86 @@ def test_output_inventory_refuses_extra_files_and_symlinks(tmp_path: Path) -> No
     (tmp_path / "extra").symlink_to(tmp_path / "one")
     with pytest.raises(owner.Refusal):
         producer.data_inventory(tmp_path, {"one"})
+
+
+@pytest.fixture
+def a18_world(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    manifest = b"synthetic current a18 pair"
+    lock = b"synthetic a18 lock"
+    (world["snapshot"] / "pyproject.toml").write_bytes(manifest)
+    (world["snapshot"] / "poetry.lock").write_bytes(lock)
+    hashes = world["hashes"]
+    for name in (
+        "dotmac_deployment_control-0.1.0a18-py3-none-any.whl",
+        "dotmac_deployment_control-0.1.0a18.tar.gz",
+    ):
+        hashes[name] = owner.sha256_hex(("synthetic archive " + name).encode())
+    definition = dict(baseline.normal_definition(baseline.NORMAL_A18_ID))
+    definition.update(
+        manifest=owner.sha256_hex(manifest),
+        lock=owner.sha256_hex(lock),
+        files={
+            "files/" + name: (digest, len(("synthetic archive " + name).encode()))
+            for name, digest in hashes.items()
+        },
+    )
+    monkeypatch.setattr(baseline, "NORMAL_A18_MANIFEST", definition["manifest"])
+    monkeypatch.setattr(
+        baseline, "NORMAL_BASELINES", {baseline.NORMAL_A18_ID: definition}
+    )
+    locked = {
+        name: value
+        for name, value in hashes.items()
+        if not owner.artifact_belongs_to(name, owner.KERNEL, producer.EXCLUDED_KERNEL)
+        and not owner.artifact_belongs_to(name, "dotmac-deployment-control", "0.1.0a17")
+    }
+    monkeypatch.setattr(
+        baseline,
+        "normal_closed_plan",
+        lambda *args: (baseline.NORMAL_A18_PRIVATE, locked),
+    )
+    world["binding"].update(
+        {"manifest-sha256": definition["manifest"], "lock-sha256": definition["lock"]}
+    )
+    (world["snapshot"] / "binding.json").write_text(json.dumps(world["binding"]))
+    return world
+
+
+def test_a18_normal_producer_keeps_historical_archives_and_full_fresh_pages(
+    a18_world: dict[str, Any],
+) -> None:
+    produce(a18_world)
+    out = a18_world["out"]
+    document = json.loads((out / "normal-inputs.json").read_text())
+    assert document["schema"] == "dotmac.cp-private-inputs/2"
+    assert document["baseline_id"] == baseline.NORMAL_A18_ID
+    assert len(document["files"]) == 29
+    assert len([p for p in out.rglob("*") if p.is_file()]) == 30
+    assert [len(call[1]) for call in a18_world["calls"]] == [14, 4]
+    assert a18_world["calls"][1][0] == {
+        owner.KERNEL: "0.1.0a99",
+        "dotmac-deployment-control": "0.1.0a17",
+    }
+    for name, payload in a18_world["pages"].items():
+        assert (out / "upstream-pages" / (name + ".html")).read_bytes() == payload
+    assert (out / "pairs/historical/poetry.lock").read_bytes() == (
+        a18_world["historical"] / "poetry.lock"
+    ).read_bytes()
+    assert "FORGEJO_BUNDLE_READ_TOKEN" not in os.environ
+    assert all(not home.exists() for home in a18_world["homes"])
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["supplement-refused", "supplement-index", "supplement-hash", "basic-token"],
+)
+def test_a18_supplement_refusal_and_scanner_cleanup(
+    a18_world: dict[str, Any], fault: str
+) -> None:
+    a18_world["fault"] = fault
+    with pytest.raises(owner.Refusal):
+        produce(a18_world)
+    assert not a18_world["out"].exists()
+    assert "FORGEJO_BUNDLE_READ_TOKEN" not in os.environ
+    assert os.environ["HOME"].endswith("original-home")
+    assert all(not home.exists() for home in a18_world["homes"])
