@@ -216,6 +216,26 @@ def test_the_sqlstate_mapping_matches_the_operation_in_both_directions() -> None
     assert len(set(SQLSTATE_REFUSALS.values())) == len(SQLSTATE_REFUSALS)
 
 
+def test_the_definer_function_pins_its_search_path_with_the_temp_schema_last() -> None:
+    """Hardening test: the stored setting is exactly the catalogue first and the
+    temporary schema last, and the body never relies on either for a name."""
+    sql = (
+        Path(__file__).resolve().parents[2]
+        / "deploy"
+        / "postgres"
+        / "bootstrap-credential-function.sql"
+    ).read_text(encoding="utf-8")
+    clauses = re.findall(r"^SET search_path = (.+)$", sql, flags=re.MULTILINE)
+    assert clauses == ["pg_catalog, pg_temp"]
+    assert "SET search_path = ''" not in sql
+    body = sql.split("$fn$")[1]
+    # Every relation and function the body touches is schema-qualified.
+    for reference in re.findall(
+        r"(?<!DISTINCT )\b(?:FROM|JOIN|PERFORM)\s+([a-z_.]+)", body
+    ):
+        assert reference.startswith("pg_catalog."), reference
+
+
 def test_the_operation_is_called_with_bound_parameters() -> None:
     """The material is a BIND PARAMETER, so it never enters a statement this
     module composes and never reaches `log_statement`."""
