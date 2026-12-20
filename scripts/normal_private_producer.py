@@ -24,7 +24,6 @@ import warm_reviewed_private_artifacts as baseline
 
 PROFILE_SCHEMA = "dotmac.cp-private-inputs/1"
 EXCLUDED_KERNEL = "0.1.0a99"
-CURRENT_MANIFEST = baseline.BOOTSTRAP_PAIR_HASHES["bootstrap-main"]
 HISTORICAL_MANIFEST = baseline.BOOTSTRAP_PAIR_HASHES["historical"]
 
 
@@ -54,14 +53,33 @@ def pair_bytes(path: Path, expected_manifest: str) -> tuple[bytes, bytes]:
     return data
 
 
-def reviewed_archives() -> dict[str, str]:
+def current_pair_bytes(path: Path) -> tuple[tuple[bytes, bytes], baseline.Baseline]:
+    """The bound pair, and the ONE baseline it exactly names. Nothing else
+    chooses a baseline: no input, variable or option."""
+    require(path.is_dir() and not path.is_symlink(), "pair directory unavailable")
+    manifest, lock = path / "pyproject.toml", path / "poetry.lock"
+    regular(manifest)
+    regular(lock)
+    data = manifest.read_bytes(), lock.read_bytes()
+    selected = baseline.select_current(
+        owner.sha256_hex(data[0]), owner.sha256_hex(data[1])
+    )
+    return data, selected
+
+
+def reviewed_archives(
+    selected: baseline.Baseline | None = None,
+) -> dict[str, str]:
     """Reuse reviewed immutable archive hashes, never bootstrap artifact bytes."""
-    found = {
-        Path(name).name: value[0]
-        for name, value in baseline.BOOTSTRAP_MEMBERS.items()
-        if name.startswith("files/")
-    }
-    require(len(found) == 16, "reviewed sixteen-archive closure unavailable")
+    selected = selected or baseline.a8_baseline()
+    found = selected.archives()
+    expected = 2 * (len(selected.private) + 1)
+    if len(selected.supplementary) > 1:
+        expected += 2 * (len(selected.supplementary) - 1)
+    require(
+        len(found) == expected,
+        f"reviewed {expected}-archive closure unavailable",
+    )
     return found
 
 
@@ -127,17 +145,28 @@ def acquire(snapshot: Path, historical: Path, out: Path, pr: str, head: str) -> 
         not out.exists() and not out.is_symlink(),
         "normal producer output must be fresh",
     )
-    current_pair = pair_bytes(snapshot, CURRENT_MANIFEST)
+    current_pair, selected = current_pair_bytes(snapshot)
     historical_pair = pair_bytes(historical, HISTORICAL_MANIFEST)
     _, locked = baseline.closed_plan(*current_pair)
-    all_archives = reviewed_archives()
+    all_archives = reviewed_archives(selected)
+    supplementary = dict(selected.supplementary)
+    require(
+        supplementary.get(owner.KERNEL) == EXCLUDED_KERNEL,
+        "supplementary plan does not name the reviewed excluded kernel",
+    )
     extra = {
         name: digest
         for name, digest in all_archives.items()
-        if owner.artifact_belongs_to(name, owner.KERNEL, EXCLUDED_KERNEL)
+        if any(
+            owner.artifact_belongs_to(name, package, version)
+            for package, version in supplementary.items()
+        )
     }
     require(
-        len(locked) == 14 and len(extra) == 2 and locked | extra == all_archives,
+        len(locked) == 2 * len(selected.private)
+        and len(extra) == 2 * len(supplementary)
+        and not set(locked) & set(extra)
+        and locked | extra == all_archives,
         "reviewed archive plan differs from bound baseline",
     )
     # baseline.acquire pops this from the environment before any curl. Retain it
@@ -168,13 +197,13 @@ def acquire(snapshot: Path, historical: Path, out: Path, pr: str, head: str) -> 
         supplemental = private / "excluded"
         with baseline.private_reader(credential):
             result = owner.acquire(
-                {owner.KERNEL: EXCLUDED_KERNEL}, supplemental, expected_artifacts=extra
+                supplementary, supplemental, expected_artifacts=extra
             )
         require(result == extra, "supplemental acquired digest record changed")
         verify_archives(supplemental / "files", extra)
         derive_excluded(supplemental / "pages" / (owner.KERNEL + ".html"))
         require(
-            pair_bytes(snapshot, CURRENT_MANIFEST) == current_pair
+            current_pair_bytes(snapshot) == (current_pair, selected)
             and pair_bytes(historical, HISTORICAL_MANIFEST) == historical_pair,
             "source pair changed during acquisition",
         )
@@ -193,7 +222,7 @@ def acquire(snapshot: Path, historical: Path, out: Path, pr: str, head: str) -> 
             # Preserve the full fresh upstream response, never filtered mirror HTML.
             shutil.copyfile(source, pages / source.name)
         for name, pair in (
-            ("bootstrap-main", current_pair),
+            (selected.current_lane, current_pair),
             ("historical", historical_pair),
         ):
             target = staged / "pairs" / name
@@ -204,10 +233,15 @@ def acquire(snapshot: Path, historical: Path, out: Path, pr: str, head: str) -> 
         expected |= {"upstream-pages/" + name + ".html" for name in baseline.PRIVATE}
         expected |= {
             "pairs/" + lane + "/" + name
-            for lane in ("bootstrap-main", "historical")
+            for lane in (selected.current_lane, "historical")
             for name in ("pyproject.toml", "poetry.lock")
         }
-        require(len(expected) == 27, "normal data closure is not twenty-seven files")
+        require(
+            {name for name in expected if name.startswith("files/")}
+            == {name for name in selected.fixed if name.startswith("files/")}
+            and len(expected) == len(all_archives) + len(selected.private) + 4,
+            "normal data closure differs from the selected baseline",
+        )
         manifest = {
             "schema": PROFILE_SCHEMA,
             "binding": binding,

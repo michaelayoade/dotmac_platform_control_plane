@@ -28,7 +28,9 @@ import tomllib
 import urllib.parse
 import urllib.request
 import zipfile
+from collections.abc import Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -188,6 +190,174 @@ BOOTSTRAP_MEMBERS = {
 }
 
 
+# ── reviewed baselines ──────────────────────────────────────────────────────
+#
+# A baseline is one immutable, exactly-identified dependency tuple: the private
+# package versions, the manifest/lock pair that names them, and the fixed
+# archives and pairs a normal producer bundle carries. A baseline is selected
+# ONLY from the exact (manifest sha256, lock sha256) pair. There is no input,
+# variable or workflow option that chooses one, and none changes another: the
+# approvals-a8 baseline below is built from the unchanged constants above.
+#
+# Values marked PLACEHOLDER are filled from the protected lock job's output.
+# A baseline still holding a placeholder hash (all zeros) or a placeholder size
+# (1 or less) is `pending` and is never selected, so it admits nothing.
+
+PENDING_SHA256 = "0" * 64
+APPROVALS = "dotmac-approvals"
+A8_NAME = "approvals-a8-kernel-a100"
+A10_NAME = "approvals-a10-kernel-a100"
+A10_VERSION = "0.1.0a10"
+# The manifest the protected lock resolution produced from the reviewed ref.
+A10_MANIFEST_SHA256 = "cc8b3233d722f89fbf9096ad8d11054b5c78e0012aaddb4ab7120c9a7b2a6c50"
+A10_MANIFEST_SIZE = 18778
+# sha256 and size of the lock produced by the protected lock resolution.
+A10_LOCK_SHA256 = "3310ab37b5a9cb58961f49733e609018597bdc4cda764ba24a54feeb2494fe94"
+A10_LOCK_SIZE = 155784
+# Release run 50567476974 artifact hashes, to be matched by the lock's files.
+A10_ARCHIVES = {
+    "files/dotmac_approvals-0.1.0a10-py3-none-any.whl": (
+        "43f5c2f55e35ed78f88af34583b9d6246e6a4273c1c1c0787eb035b63a26f835",
+        50519,
+    ),
+    "files/dotmac_approvals-0.1.0a10.tar.gz": (
+        "0ee90c827f6e8cd9100a658637f3a954010a2b60cfb79f5fe366682d1e86ed05",
+        44135,
+    ),
+}
+
+
+@dataclass(frozen=True)
+class Baseline:
+    name: str
+    private: Mapping[str, str]
+    closed_manifests: frozenset[str]
+    lock_sha256: str
+    current_manifest: str
+    current_lane: str
+    fixed: Mapping[str, tuple[str, int]]
+    allowed_pairs: frozenset[tuple[str, str]]
+    supplementary: Mapping[str, str]
+    index_versions: Mapping[str, tuple[str, ...]]
+
+    @property
+    def pending(self) -> bool:
+        """True while any identity still holds a PLACEHOLDER hash or size. A
+        pending baseline is never selected, so it admits nothing."""
+        return PENDING_SHA256 in {
+            self.lock_sha256,
+            self.current_manifest,
+            *(record[0] for record in self.fixed.values()),
+        } or any(record[1] <= 1 for record in self.fixed.values())
+
+    def archives(self) -> dict[str, str]:
+        return {
+            Path(name).name: record[0]
+            for name, record in self.fixed.items()
+            if name.startswith("files/")
+        }
+
+    def data_names(self) -> set[str]:
+        return set(self.fixed) | {
+            f"upstream-pages/{name}.html" for name in self.private
+        }
+
+
+def a8_baseline() -> Baseline:
+    """The existing normal baseline, rebuilt from the unchanged constants."""
+    versions = {
+        name: (version,) + (("0.1.0a99",) if name == owner.KERNEL else ())
+        for name, version in PRIVATE.items()
+    }
+    return Baseline(
+        name=A8_NAME,
+        private=dict(PRIVATE),
+        closed_manifests=frozenset(MANIFEST_SHA256S),
+        lock_sha256=LOCK_SHA256,
+        current_manifest=BOOTSTRAP_PAIR_HASHES["bootstrap-main"],
+        current_lane="bootstrap-main",
+        fixed={
+            name: record
+            for name, record in BOOTSTRAP_MEMBERS.items()
+            if name.startswith(("files/", "pairs/"))
+        },
+        allowed_pairs=frozenset(
+            (manifest, LOCK_SHA256) for manifest in BOOTSTRAP_PAIR_HASHES.values()
+        ),
+        supplementary={owner.KERNEL: "0.1.0a99"},
+        index_versions=versions,
+    )
+
+
+def a10_baseline() -> Baseline:
+    """Approvals a10 on kernel a100. Installable pairs: its own and the fixed
+    historical pair; the former main pair is not carried or installable."""
+    old = a8_baseline()
+    private = {**PRIVATE, APPROVALS: A10_VERSION}
+    fixed = {
+        name: record
+        for name, record in old.fixed.items()
+        if not name.startswith("pairs/bootstrap-main/")
+    }
+    fixed.update(A10_ARCHIVES)
+    fixed["pairs/approvals-a10/pyproject.toml"] = (
+        A10_MANIFEST_SHA256,
+        A10_MANIFEST_SIZE,
+    )
+    fixed["pairs/approvals-a10/poetry.lock"] = (A10_LOCK_SHA256, A10_LOCK_SIZE)
+    versions = dict(old.index_versions)
+    versions[APPROVALS] = (A10_VERSION, PRIVATE[APPROVALS])
+    return Baseline(
+        name=A10_NAME,
+        private=private,
+        closed_manifests=frozenset({A10_MANIFEST_SHA256}),
+        lock_sha256=A10_LOCK_SHA256,
+        current_manifest=A10_MANIFEST_SHA256,
+        current_lane="approvals-a10",
+        fixed=fixed,
+        allowed_pairs=frozenset(
+            {
+                (A10_MANIFEST_SHA256, A10_LOCK_SHA256),
+                (BOOTSTRAP_PAIR_HASHES["historical"], LOCK_SHA256),
+            }
+        ),
+        supplementary={owner.KERNEL: "0.1.0a99", APPROVALS: PRIVATE[APPROVALS]},
+        index_versions=versions,
+    )
+
+
+def baselines() -> tuple[Baseline, ...]:
+    return (a8_baseline(), a10_baseline())
+
+
+def select_baseline(manifest_sha256: str, lock_sha256: str) -> Baseline:
+    """The one baseline whose admitted pair is exactly this (manifest, lock)."""
+    matches = [
+        item
+        for item in baselines()
+        if not item.pending
+        and manifest_sha256 in item.closed_manifests
+        and lock_sha256 == item.lock_sha256
+    ]
+    if len(matches) != 1:
+        raise owner.Refusal("pair is outside the reviewed baseline")
+    return matches[0]
+
+
+def select_current(manifest_sha256: str, lock_sha256: str) -> Baseline:
+    """Baseline whose CURRENT pair (what a normal producer receipt names) it is."""
+    matches = [
+        item
+        for item in baselines()
+        if not item.pending
+        and manifest_sha256 == item.current_manifest
+        and lock_sha256 == item.lock_sha256
+    ]
+    if len(matches) != 1:
+        raise owner.Refusal("pair is outside the reviewed baseline")
+    return matches[0]
+
+
 def load_binder(tooling: Path) -> Any:
     """Hash before import: never load a sibling or a candidate's helper."""
     path = tooling / "scripts" / "warm_reviewed_wheelhouse.py"
@@ -206,14 +376,12 @@ def load_binder(tooling: Path) -> Any:
 def closed_plan(manifest: bytes, lock: bytes) -> tuple[dict[str, str], dict[str, str]]:
     """Validate RAW identities before the owner's dictionary-based comparison.
 
-    This source draft accepts only two explicitly reviewed manifest byte strings
-    paired with one lock. No dependency movement or unpublished version is admitted.
+    Only exactly reviewed (manifest, lock) pairs are admitted, each selected to
+    its own immutable baseline. No dependency movement or unpublished version is
+    admitted.
     """
-    if (
-        owner.sha256_hex(manifest) not in MANIFEST_SHA256S
-        or owner.sha256_hex(lock) != LOCK_SHA256
-    ):
-        raise owner.Refusal("pair is outside the reviewed baseline")
+    selected = select_baseline(owner.sha256_hex(manifest), owner.sha256_hex(lock))
+    private = selected.private
     try:
         manifest_doc = tomllib.loads(manifest.decode("utf-8"))
         lock_doc = tomllib.loads(lock.decode("utf-8"))
@@ -234,14 +402,14 @@ def closed_plan(manifest: bytes, lock: bytes) -> tuple[dict[str, str], dict[str,
         for name, value in dependencies.items():
             if isinstance(value, dict) and "source" in value:
                 if (
-                    name not in PRIVATE
+                    name not in private
                     or name in declared
                     or value.get("source") != owner.INDEX_SOURCE_NAME
-                    or value.get("version") != PRIVATE[name]
+                    or value.get("version") != private[name]
                 ):
                     raise owner.Refusal("private manifest identity mismatch")
                 declared[name] = value["version"]
-    if declared != PRIVATE:
+    if declared != private:
         raise owner.Refusal("manifest private package set mismatch")
 
     locked: dict[str, str] = {}
@@ -257,11 +425,11 @@ def closed_plan(manifest: bytes, lock: bytes) -> tuple[dict[str, str], dict[str,
             raise owner.Refusal("duplicate or aliased raw lock identity")
         seen_names.add(normal)
         source = entry.get("source")
-        if name not in PRIVATE:
+        if name not in private:
             if source is not None:
                 raise owner.Refusal("unexpected sourced lock package")
             continue
-        if entry.get("version") != PRIVATE[name] or source != {
+        if entry.get("version") != private[name] or source != {
             "type": "legacy",
             "url": owner.INDEX_URL,
             "reference": owner.INDEX_SOURCE_NAME,
@@ -270,8 +438,8 @@ def closed_plan(manifest: bytes, lock: bytes) -> tuple[dict[str, str], dict[str,
         locked[name] = entry["version"]
         files = entry.get("files")
         expected_names = {
-            f"{name.replace('-', '_')}-{PRIVATE[name]}-py3-none-any.whl",
-            f"{name.replace('-', '_')}-{PRIVATE[name]}.tar.gz",
+            f"{name.replace('-', '_')}-{private[name]}-py3-none-any.whl",
+            f"{name.replace('-', '_')}-{private[name]}.tar.gz",
         }
         if not isinstance(files, list) or len(files) != 2:
             raise owner.Refusal("private lock must retain wheel and sdist")
@@ -295,10 +463,10 @@ def closed_plan(manifest: bytes, lock: bytes) -> tuple[dict[str, str], dict[str,
             artifacts[filename] = digest.removeprefix("sha256:")
         if raw_names != expected_names:
             raise owner.Refusal("private wheel/sdist pair mismatch")
-    if locked != PRIVATE or len(artifacts) != 14:
+    if locked != private or len(artifacts) != 2 * len(private):
         raise owner.Refusal("private lock package set mismatch")
-    plan = owner.acquisition_plan(manifest_doc, lock_doc, PRIVATE[owner.KERNEL])
-    if plan != PRIVATE:
+    plan = owner.acquisition_plan(manifest_doc, lock_doc, private[owner.KERNEL])
+    if plan != private:
         raise owner.Refusal("owner acquisition plan disagrees with baseline")
     for name, version in plan.items():
         if owner.acquired_matches_lock(artifacts, lock_doc, name, version):
@@ -719,10 +887,14 @@ def bootstrap_verify_inputs(inputs: Path) -> dict[str, Any]:
     return origin
 
 
-def bootstrap_pair(manifest: bytes, lock: bytes) -> dict[str, Any]:
+def bootstrap_pair(
+    manifest: bytes, lock: bytes, selected: Baseline | None = None
+) -> dict[str, Any]:
+    """Admit an installable pair of the selected baseline (default: the finite
+    bootstrap baseline, which therefore refuses every newer pair)."""
+    selected = selected or a8_baseline()
     _bootstrap_require(
-        owner.sha256_hex(manifest) in set(BOOTSTRAP_PAIR_HASHES.values())
-        and owner.sha256_hex(lock) == LOCK_SHA256,
+        (owner.sha256_hex(manifest), owner.sha256_hex(lock)) in selected.allowed_pairs,
         "application pair is not a finite bootstrap baseline",
     )
     parsed = tomllib.loads(lock.decode())
@@ -733,15 +905,30 @@ def bootstrap_pair(manifest: bytes, lock: bytes) -> dict[str, Any]:
         "bootstrap manifest/wheel guard refused",
     )
     artifacts = {
-        Path(name).name: digest
-        for name, (digest, _) in BOOTSTRAP_MEMBERS.items()
-        if name.startswith("files/") and "-0.1.0a99" not in name
+        name: digest
+        for name, digest in selected.archives().items()
+        if "-0.1.0a99" not in name
     }
     _bootstrap_require(
         not owner.hash_problems(parsed, artifacts, "0.1.0a100"),
         "baseline artifact hash guard refused",
     )
-    for name, version in PRIVATE.items():
+    # The pair being admitted decides which versions its own lock must match;
+    # the selected baseline's other archives are carried, not required.
+    locked_versions = {
+        entry["name"]: entry["version"]
+        for entry in parsed.get("package", [])
+        if entry.get("name") in selected.private
+    }
+    _bootstrap_require(
+        set(locked_versions) == set(selected.private)
+        and all(
+            version in {selected.private[name], PRIVATE[name]}
+            for name, version in locked_versions.items()
+        ),
+        "bootstrap lock/artifact closure refused",
+    )
+    for name, version in locked_versions.items():
         _bootstrap_require(
             not owner.acquired_matches_lock(artifacts, parsed, name, version),
             "bootstrap lock/artifact closure refused",
@@ -749,16 +936,19 @@ def bootstrap_pair(manifest: bytes, lock: bytes) -> dict[str, Any]:
     return parsed
 
 
-def bootstrap_index(inputs: Path, index: Path) -> None:
-    """Closed sixteen-file mirror; raw upstream pages stay unfiltered in inputs."""
+def bootstrap_index(
+    inputs: Path, index: Path, selected: Baseline | None = None
+) -> None:
+    """Closed mirror of the baseline's archives; raw pages stay unfiltered."""
+    selected = selected or a8_baseline()
     (index / "baseline/files").mkdir(parents=True)
-    for name in PRIVATE:
+    for name in selected.private:
         page = index / "baseline/simple" / name
         page.mkdir(parents=True)
-        versions = [PRIVATE[name]] + (["0.1.0a99"] if name == owner.KERNEL else [])
+        versions = list(selected.index_versions[name])
         offers = [
             Path(path).name
-            for path in BOOTSTRAP_MEMBERS
+            for path in selected.fixed
             if path.startswith("files/")
             and any(
                 owner.artifact_belongs_to(Path(path).name, name, version)
@@ -787,7 +977,7 @@ def bootstrap_index(inputs: Path, index: Path) -> None:
             shutil.copyfile(
                 inputs / "files" / filename, index / "baseline/files" / filename
             )
-            digest = BOOTSTRAP_MEMBERS["files/" + filename][0]
+            digest = selected.fixed["files/" + filename][0]
             links.append(
                 f'<a href="../../files/{filename}#sha256={digest}">{filename}</a>'
             )
@@ -798,9 +988,11 @@ def bootstrap_index(inputs: Path, index: Path) -> None:
 
 
 @contextmanager
-def bootstrap_restored_pair(manifest: Path, lock: Path):
+def bootstrap_restored_pair(
+    manifest: Path, lock: Path, selected: Baseline | None = None
+):
     original = manifest.read_bytes(), lock.read_bytes()
-    bootstrap_pair(*original)
+    bootstrap_pair(*original, selected)
     try:
         yield original
     finally:
@@ -879,7 +1071,12 @@ def bootstrap_install(inputs: Path, only_main: bool = False) -> None:
 
 
 def shared_install(
-    inputs: Path, only_main: bool = False, *, verify_inputs: Any, origin: str
+    inputs: Path,
+    only_main: bool = False,
+    *,
+    verify_inputs: Any,
+    origin: str,
+    selected: Baseline | None = None,
 ) -> None:
     """Install an already admitted fixed baseline; provenance stays caller-owned."""
     _bootstrap_require(
@@ -906,7 +1103,7 @@ def shared_install(
         # Only the child receives the isolated install environment.
         # Locker hashes parsed input directly; the parent environment is unchanged.
         index = private / "index"
-        bootstrap_index(inputs, index)
+        bootstrap_index(inputs, index, selected)
 
         class Quiet(http.server.SimpleHTTPRequestHandler):
             def log_message(self, *unused: Any) -> None:
@@ -918,7 +1115,7 @@ def shared_install(
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with bootstrap_restored_pair(manifest, lock) as original:
+            with bootstrap_restored_pair(manifest, lock, selected) as original:
                 before = tomllib.loads(original[1].decode())
                 mirrored = owner.point_at_mirror(original[0].decode(), BOOTSTRAP_MIRROR)
                 expected_manifest = tomllib.loads(original[0].decode())

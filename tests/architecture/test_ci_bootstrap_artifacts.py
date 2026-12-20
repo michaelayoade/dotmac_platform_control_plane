@@ -474,7 +474,7 @@ def test_installer_dispatch_keeps_private_sdists_opaque() -> None:
         "--no-interaction",
         "--no-ansi",
     ]
-    assert "bootstrap_restored_pair(manifest, lock)" in text
+    assert "bootstrap_restored_pair(manifest, lock, selected)" in text
     assert '"--only", "main", "--no-root"' in text
     assert '"lock"' not in text
     choices = next(

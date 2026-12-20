@@ -67,3 +67,12 @@ activation then requires a reviewed packet for the main-restricted environment,
 dedicated credential custody, alternate-ref refusal, one producer dispatch and
 all six admitted consumers. Publication remains unconditionally held. Retire
 the finite route only after that evidence; separately admit and requalify a18.
+
+## Reviewed baselines
+
+The producer and the consumer admit more than one immutable baseline. A baseline
+is selected only from the exact (manifest sha256, lock sha256) pair; no input,
+variable or workflow option chooses one. The original baseline is unchanged.
+A second baseline adds the approvals `0.1.0a10` archives and its own pair; the
+fixed historical pair stays, and the former main pair is not carried by it.
+A baseline whose identities are not yet filled in is never selected.
