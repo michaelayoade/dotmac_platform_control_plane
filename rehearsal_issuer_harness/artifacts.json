@@ -1,11 +1,11 @@
 {
   "artifacts": {
     "dotmac-approvals": {
-      "filename": "dotmac_approvals-0.1.0a8-py3-none-any.whl",
-      "version": "0.1.0a8",
-      "sha256": "f37f02ac98734b6a65690f2f39c839fde9c0cb6545a71e70e090666deb8f01d7",
-      "source_commit": "9e2d69f4913474d9504cfaeca81a9105919b8555",
-      "tag_object": "0f307476725579c0fd22d1e64fb3ad05778ae528"
+      "filename": "dotmac_approvals-0.1.0a10-py3-none-any.whl",
+      "version": "0.1.0a10",
+      "sha256": "43f5c2f55e35ed78f88af34583b9d6246e6a4273c1c1c0787eb035b63a26f835",
+      "source_commit": "b59c812cda831a6cc98945edc07a11448fff2531",
+      "tag_object": "66beb423d7d33d0a8235c254ee6d00f31c19d37d"
     },
     "dotmac-deployment-control": {
       "filename": "dotmac_deployment_control-0.1.0a17-py3-none-any.whl",

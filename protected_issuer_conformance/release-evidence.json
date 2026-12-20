@@ -13,12 +13,12 @@
     "dotmac-approvals": {
       "repository": "michaelayoade/dotmac_starter_mt",
       "record_path": "docs/inventories/module-release-verifications.json",
-      "version": "0.1.0a8",
-      "record_commit": "d26324f4bf730dae97780b9b6c2c617e40b4f7be",
-      "tag": "dotmac-approvals-v0.1.0a8",
-      "tag_object": "0f307476725579c0fd22d1e64fb3ad05778ae528",
-      "source_commit": "9e2d69f4913474d9504cfaeca81a9105919b8555",
-      "sha256": "f37f02ac98734b6a65690f2f39c839fde9c0cb6545a71e70e090666deb8f01d7"
+      "version": "0.1.0a10",
+      "record_commit": "05f3290f57fec27a9b22e659a06f38abf4a80a84",
+      "tag": "dotmac-approvals-v0.1.0a10",
+      "tag_object": "66beb423d7d33d0a8235c254ee6d00f31c19d37d",
+      "source_commit": "b59c812cda831a6cc98945edc07a11448fff2531",
+      "sha256": "43f5c2f55e35ed78f88af34583b9d6246e6a4273c1c1c0787eb035b63a26f835"
     }
   }
 }

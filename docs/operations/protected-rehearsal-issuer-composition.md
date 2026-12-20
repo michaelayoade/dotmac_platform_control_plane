@@ -3,8 +3,8 @@
 The sibling module `vendor_cp.deployment.protected_rehearsal_issuer` composes
 Control and Approvals for the issuer's own operation. Both producers have
 published: Control `0.1.0a17` (tag object `2b8458bc…`, peeled `57441894…`,
-record Control PR #74) and Approvals `0.1.0a8` (tag object `0f307476…`, peeled
-`9e2d69f4…`, record Starter PR #758). CP PR #204 (the Gate-0 composition
+record Control PR #74) and Approvals `0.1.0a10` (tag object `66beb423…`, peeled
+`b59c812c…`, record Starter PR #1276). CP PR #204 (the Gate-0 composition
 adoption) pinned a15/a7; this repin moves the application to exactly these
 versions, so the isolated lane
 below verifies the same bytes the assembly composes. Mounted routes are

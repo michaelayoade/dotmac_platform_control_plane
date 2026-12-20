@@ -37,7 +37,7 @@ def test_shared_dependencies_are_exact_published_pins() -> None:
         "source": "forgejo",
     }
     assert dependencies["dotmac-approvals"] == {
-        "version": "0.1.0a8",
+        "version": "0.1.0a10",
         "source": "forgejo",
     }
     assert dependencies["dotmac-deployment-control"] == {

@@ -6,7 +6,7 @@ The required `rehearsal-issuer-harness` CI job runs
 `test_host_admission_conformance.py` explicitly against released Control
 `0.1.0a17`,
 Kernel `0.1.0a100`, the CP wheel built from the revision under
-test, released Approvals `0.1.0a8`, and a test-only Foundation wheel built from exact Starter source
+test, released Approvals `0.1.0a10`, and a test-only Foundation wheel built from exact Starter source
 `d74bf8dd8c399dd92047174365403b861f82ddd0`.
 
 The workflow is the executable recipe: it verifies the private wheel hashes,
@@ -46,7 +46,7 @@ guarded path. Neither source composition is an installed executor binding or
 runtime adoption claim.
 
 Required hosted coverage for the new source contract must use real Approvals
-`0.1.0a8` policy creation, request opening and decision recording, rather than
+`0.1.0a10` policy creation, request opening and decision recording, rather than
 constructing `ApprovalEvidence` or inventing a decision reference. It must
 exercise `propose_foundation_plan`, `open_foundation_approval`,
 `approve_foundation_plan`, `request_foundation_rollout`,
@@ -104,7 +104,7 @@ A normal `pytest tests/` run does not collect `conformance/`. An explicit
 host-admission or whole-directory invocation requires
 `CONFORMANCE_DATABASE_URL`, `CONFORMANCE_PRIVATE_WHEELHOUSE` and
 `CONFORMANCE_PUBLIC_WHEELHOUSE`; the conftest hard-errors before collection
-if any is absent. The private wheelhouse must include the Approvals `0.1.0a8`
+if any is absent. The private wheelhouse must include the Approvals `0.1.0a10`
 wheel alongside Control and Kernel, at the exact filenames and hashes in
 `rehearsal_issuer_harness/artifacts.json`. The in-process guard verifies these
 private wheels, installed distributions and public-wheelhouse dependency

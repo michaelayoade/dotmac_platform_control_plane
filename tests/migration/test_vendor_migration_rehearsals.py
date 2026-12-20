@@ -53,7 +53,9 @@ RELEASE_CATALOG_HEAD = "rl_0001_release_artifacts"
 ENTITLEMENT_ALLOCATION_HEAD = "ea_0003_platform_audit_log"
 # Approvals 0.1.0a7 (Gate-0 adoption) adds `ap_0003_withdrawals` past the a5
 # verification revision; nothing depends on it, so it stays a version row.
-APPROVALS_HEAD = "ap_0003_withdrawals"
+# Approvals 0.1.0a10 adds the function-setting revision `ap_0004_definer_pg_temp`
+# above it; nothing depends on that either, so it is the version row instead.
+APPROVALS_HEAD = "ap_0004_definer_pg_temp"
 # Commercial Agreements 0.1.0a4 adds `cg_0002_approval_withdrawals` above
 # `cg_0001_agreements`. `v015` depends on the lineage ROOT `cg_0001`, so the new
 # tip is depended on by nothing and becomes a version ROW, like the approvals and

@@ -101,8 +101,8 @@ jobs:
           assert set(wheels) == {spec["filename"] for spec in lock["artifacts"].values()}
           import tomllib
           approvals = next(p for p in tomllib.loads(pathlib.Path("poetry.lock").read_text())["package"] if p["name"] == "dotmac-approvals")
-          assert approvals["version"] == "0.1.0a8"
-          approval_wheel = wheels["dotmac_approvals-0.1.0a8-py3-none-any.whl"]
+          assert approvals["version"] == "0.1.0a10"
+          approval_wheel = wheels["dotmac_approvals-0.1.0a10-py3-none-any.whl"]
           expected = next(f["hash"] for f in approvals["files"] if f["file"] == approval_wheel.name)
           assert "sha256:" + hashlib.sha256(approval_wheel.read_bytes()).hexdigest() == expected
           for name, spec in lock["artifacts"].items():
@@ -261,7 +261,7 @@ jobs:
           for distribution, expected in (
               ("dotmac-deployment-control", "0.1.0a17"),
               ("dotmac-kernel", "0.1.0a100"),
-              ("dotmac-approvals", "0.1.0a8"),
+              ("dotmac-approvals", "0.1.0a10"),
               ("dotmac-deployment-foundation", "0.4.0a1"),
           ):
               assert version(distribution) == expected, distribution
@@ -273,7 +273,7 @@ jobs:
           cfg = Config("rehearsal_issuer_harness/alembic.ini")
           cfg.set_main_option("version_locations", os.pathsep.join(map(str, (kernel_versions_dir(), versions_dir(), approvals_versions_dir()))))
           assert set(ScriptDirectory.from_config(cfg).get_heads()) == {
-              "0028_machine_attribution", "dc_0016_controller_key_nonreuse", "ap_0003_withdrawals"
+              "0028_machine_attribution", "dc_0016_controller_key_nonreuse", "ap_0004_definer_pg_temp"
           }
           command.upgrade(cfg, "heads")
           PY
