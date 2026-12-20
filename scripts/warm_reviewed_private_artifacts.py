@@ -200,7 +200,8 @@ BOOTSTRAP_MEMBERS = {
 # approvals-a8 baseline below is built from the unchanged constants above.
 #
 # Values marked PLACEHOLDER are filled from the protected lock job's output.
-# Until they are, no real pair hashes to them, so the baseline admits nothing.
+# A baseline still holding a placeholder hash (all zeros) or a placeholder size
+# (1 or less) is `pending` and is never selected, so it admits nothing.
 
 PENDING_SHA256 = "0" * 64
 APPROVALS = "dotmac-approvals"
@@ -242,13 +243,13 @@ class Baseline:
 
     @property
     def pending(self) -> bool:
-        """True while any identity still holds the PLACEHOLDER hash. A pending
-        baseline is never selected, so it admits nothing."""
+        """True while any identity still holds a PLACEHOLDER hash or size. A
+        pending baseline is never selected, so it admits nothing."""
         return PENDING_SHA256 in {
             self.lock_sha256,
             self.current_manifest,
             *(record[0] for record in self.fixed.values()),
-        }
+        } or any(record[1] <= 1 for record in self.fixed.values())
 
     def archives(self) -> dict[str, str]:
         return {

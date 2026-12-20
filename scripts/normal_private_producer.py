@@ -24,7 +24,6 @@ import warm_reviewed_private_artifacts as baseline
 
 PROFILE_SCHEMA = "dotmac.cp-private-inputs/1"
 EXCLUDED_KERNEL = "0.1.0a99"
-CURRENT_MANIFEST = baseline.BOOTSTRAP_PAIR_HASHES["bootstrap-main"]
 HISTORICAL_MANIFEST = baseline.BOOTSTRAP_PAIR_HASHES["historical"]
 
 

@@ -53,10 +53,22 @@ def pair(monkeypatch: pytest.MonkeyPatch) -> tuple[bytes, bytes]:
 
 
 def test_real_protected_base_closes_over_seven_pairs() -> None:
-    plan, artifacts = producer.closed_plan(
-        (ROOT / "pyproject.toml").read_bytes(), (ROOT / "poetry.lock").read_bytes()
+    manifest, lock = (
+        (ROOT / "pyproject.toml").read_bytes(),
+        (ROOT / "poetry.lock").read_bytes(),
     )
-    assert plan == producer.PRIVATE
+    # Either reviewed pair may be the repository's own: approvals a8 until it is
+    # adopted, a10 after. The baseline is the one the pair itself names.
+    selected = producer.select_baseline(
+        owner.sha256_hex(manifest), owner.sha256_hex(lock)
+    )
+    plan, artifacts = producer.closed_plan(manifest, lock)
+    assert plan == selected.private
+    assert plan["dotmac-approvals"] in {"0.1.0a8", "0.1.0a10"}
+    assert {**plan, "dotmac-approvals": "x"} == {
+        **producer.PRIVATE,
+        "dotmac-approvals": "x",
+    }
     assert len(artifacts) == 14
     assert sum(name.endswith(".tar.gz") for name in artifacts) == 7
 

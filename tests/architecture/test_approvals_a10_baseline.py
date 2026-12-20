@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import sys
 import zipfile
 from pathlib import Path
@@ -27,57 +28,93 @@ import normal_private_inputs as consumer  # noqa: E402
 import normal_private_producer as producer  # noqa: E402
 import warm_reviewed_private_artifacts as baseline  # noqa: E402
 
-A8_BLOCK = (
-    'version = "0.1.0a8"\n'
-    'description = "DotMac dual-plane approval policy revisions, content-bound '
-    'requests and decisions"\n'
-)
+PAIR = tuple[bytes, bytes]
+A8, A10 = "0.1.0a8", "0.1.0a10"
+_FILES = {
+    A8: {
+        "dotmac_approvals-0.1.0a8-py3-none-any.whl": baseline.BOOTSTRAP_MEMBERS[
+            "files/dotmac_approvals-0.1.0a8-py3-none-any.whl"
+        ][0],
+        "dotmac_approvals-0.1.0a8.tar.gz": baseline.BOOTSTRAP_MEMBERS[
+            "files/dotmac_approvals-0.1.0a8.tar.gz"
+        ][0],
+    },
+    A10: {
+        name.removeprefix("files/"): record[0]
+        for name, record in baseline.A10_ARCHIVES.items()
+    },
+}
 
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-@pytest.fixture
-def pairs() -> tuple[tuple[bytes, bytes], tuple[bytes, bytes]]:
-    """(a8 pair as committed, synthetic a10 pair derived from it)."""
-    manifest = (ROOT / "pyproject.toml").read_bytes()
-    lock = (ROOT / "poetry.lock").read_bytes()
-    text = manifest.decode()
-    assert text.count('dotmac-approvals = { version = "0.1.0a8"') == 1
-    new_manifest = text.replace(
-        'dotmac-approvals = { version = "0.1.0a8"',
-        'dotmac-approvals = { version = "0.1.0a10"',
+def _approvals_version(manifest: bytes) -> str:
+    match = re.search(rb'dotmac-approvals = \{ version = "([^"]+)"', manifest)
+    assert match, "the manifest declares no approvals pin"
+    return match.group(1).decode()
+
+
+def _with_approvals(pair: PAIR, version: str) -> PAIR:
+    """The pair with ONLY the approvals pin, lock version and file records moved."""
+    manifest, lock = pair
+    moved = re.subn(
+        rb'(dotmac-approvals = \{ version = ")[^"]+(")',
+        rb"\g<1>" + version.encode() + rb"\g<2>",
+        manifest,
     )
-    lock_text = lock.decode()
-    old_files = (
-        '    {file = "dotmac_approvals-0.1.0a8-py3-none-any.whl", hash = '
-        '"sha256:f37f02ac98734b6a65690f2f39c839fde9c0cb6545a71e70e090666deb8f01d7"},\n'
-        '    {file = "dotmac_approvals-0.1.0a8.tar.gz", hash = '
-        '"sha256:61fee66eded417b43e4eb752a7ce206d08c59238c794b38e8710c7d250f986de"},\n'
+    assert moved[1] == 1
+    text = lock.decode()
+    block = re.search(
+        r'\[\[package\]\]\nname = "dotmac-approvals"\nversion = "[^"]+"\n.*?'
+        r"files = \[\n.*?\n\]\n",
+        text,
+        re.DOTALL,
     )
-    wheel = baseline.A10_ARCHIVES["files/dotmac_approvals-0.1.0a10-py3-none-any.whl"]
-    sdist = baseline.A10_ARCHIVES["files/dotmac_approvals-0.1.0a10.tar.gz"]
-    new_files = (
-        f'    {{file = "dotmac_approvals-0.1.0a10-py3-none-any.whl", hash = '
-        f'"sha256:{wheel[0]}"}},\n'
-        f'    {{file = "dotmac_approvals-0.1.0a10.tar.gz", hash = '
-        f'"sha256:{sdist[0]}"}},\n'
+    assert block
+    records = "".join(
+        f'    {{file = "{name}", hash = "sha256:{digest}"}},\n'
+        for name, digest in _FILES[version].items()
     )
-    assert lock_text.count(old_files) == 1 and lock_text.count(A8_BLOCK) == 1
-    new_lock = lock_text.replace(old_files, new_files).replace(
-        A8_BLOCK, A8_BLOCK.replace("0.1.0a8", "0.1.0a10")
+    edited = re.sub(
+        r'(?m)^version = "[^"]+"$', f'version = "{version}"', block[0], count=1
     )
-    return (manifest, lock), (new_manifest.encode(), new_lock.encode())
+    edited = re.sub(
+        r"files = \[\n.*?\n\]\n",
+        lambda _: f"files = [\n{records}]\n",
+        edited,
+        flags=re.DOTALL,
+    )
+    return moved[0], (text[: block.start()] + edited + text[block.end() :]).encode()
 
 
 @pytest.fixture
-def a10(
-    monkeypatch: pytest.MonkeyPatch,
-    pairs: tuple[tuple[bytes, bytes], tuple[bytes, bytes]],
-) -> tuple[bytes, bytes]:
-    """Fill the placeholders with the synthetic pair, as a real fill would."""
-    _, (manifest, lock) = pairs
+def pairs(monkeypatch: pytest.MonkeyPatch) -> tuple[PAIR, PAIR]:
+    """(a8 pair, a10 pair), whichever of them the repository holds today; the
+    other is derived from it. The a8 constants are re-registered when the a8 pair
+    is the derived one, exactly as the a10 fixture registers its own."""
+    repo = (ROOT / "pyproject.toml").read_bytes(), (ROOT / "poetry.lock").read_bytes()
+    version = _approvals_version(repo[0])
+    assert version in {A8, A10}, version
+    if version == A8:
+        pair8, pair10 = repo, _with_approvals(repo, A10)
+    else:
+        pair8, pair10 = _with_approvals(repo, A8), repo
+        monkeypatch.setattr(baseline, "MANIFEST_SHA256S", frozenset({_sha(pair8[0])}))
+        monkeypatch.setattr(baseline, "LOCK_SHA256", _sha(pair8[1]))
+        monkeypatch.setattr(
+            baseline,
+            "BOOTSTRAP_PAIR_HASHES",
+            {**baseline.BOOTSTRAP_PAIR_HASHES, "bootstrap-main": _sha(pair8[0])},
+        )
+    return pair8, pair10
+
+
+@pytest.fixture
+def a10(monkeypatch: pytest.MonkeyPatch, pairs: tuple[PAIR, PAIR]) -> PAIR:
+    """Register the a10 pair through the constants, as filling them does."""
+    manifest, lock = pairs[1]
     monkeypatch.setattr(baseline, "A10_MANIFEST_SHA256", _sha(manifest))
     monkeypatch.setattr(baseline, "A10_MANIFEST_SIZE", len(manifest))
     monkeypatch.setattr(baseline, "A10_LOCK_SHA256", _sha(lock))
@@ -179,15 +216,40 @@ def test_an_a10_bundle_installs_only_its_own_and_the_historical_pair() -> None:
 # ── the unfilled placeholders admit nothing ─────────────────────────────────
 
 
-def test_the_placeholder_baseline_is_pending_and_never_selected() -> None:
-    a10 = baseline.a10_baseline()
-    if baseline.A10_LOCK_SHA256 != baseline.PENDING_SHA256:
-        pytest.skip("placeholders are filled; covered by the exact-pair tests")
-    assert a10.pending
-    with pytest.raises(owner.Refusal):
-        baseline.select_baseline(baseline.A10_MANIFEST_SHA256, baseline.PENDING_SHA256)
-    with pytest.raises(owner.Refusal):
-        baseline.select_current(baseline.A10_MANIFEST_SHA256, baseline.PENDING_SHA256)
+@pytest.mark.parametrize("unfilled", ["manifest", "lock", "lock-size"])
+def test_a_placeholder_is_never_selected_even_by_its_own_value(
+    unfilled: str, monkeypatch: pytest.MonkeyPatch, a10: PAIR, tmp_path: Path
+) -> None:
+    """Set by monkeypatch, so this still guards once the real values are filled.
+    Each placeholder alone makes the baseline pending, and a pending baseline is
+    refused by the selectors, the producer and the consumer."""
+    manifest, lock = a10
+    assert not baseline.a10_baseline().pending
+    chosen = {"manifest": _sha(manifest), "lock": _sha(lock)}
+    if unfilled == "manifest":
+        monkeypatch.setattr(baseline, "A10_MANIFEST_SHA256", baseline.PENDING_SHA256)
+        chosen["manifest"] = baseline.PENDING_SHA256
+    elif unfilled == "lock":
+        monkeypatch.setattr(baseline, "A10_LOCK_SHA256", baseline.PENDING_SHA256)
+        chosen["lock"] = baseline.PENDING_SHA256
+    else:
+        monkeypatch.setattr(baseline, "A10_LOCK_SIZE", 1)
+    assert baseline.a10_baseline().pending
+    for select in (baseline.select_baseline, baseline.select_current):
+        with pytest.raises(owner.Refusal, match="outside the reviewed baseline"):
+            select(chosen["manifest"], chosen["lock"])
+    # The producer refuses the same bytes before any download.
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "pyproject.toml").write_bytes(manifest)
+    (snapshot / "poetry.lock").write_bytes(lock)
+    if unfilled == "lock-size":
+        with pytest.raises(owner.Refusal, match="outside the reviewed baseline"):
+            producer.current_pair_bytes(snapshot)
+    # The consumer refuses a receipt naming the pending pair.
+    binding = _binding(baseline.a10_baseline())
+    with pytest.raises(consumer.Refusal):
+        consumer.receipt(binding, PROFILE)
 
 
 # ── exact-pair selection (synthetic a10 pair) ───────────────────────────────
@@ -243,26 +305,39 @@ def test_one_changed_byte_in_either_a8_file_is_still_refused(
         baseline.closed_plan(*changed)
 
 
-def test_an_a10_lock_naming_a_different_approvals_file_hash_is_not_admitted(
-    monkeypatch: pytest.MonkeyPatch,
-    pairs: tuple[tuple[bytes, bytes], tuple[bytes, bytes]],
+def test_an_a10_lock_naming_a_different_approvals_file_hash_is_refused_by_the_producer(
+    monkeypatch: pytest.MonkeyPatch, pairs: tuple[PAIR, PAIR], tmp_path: Path
 ) -> None:
-    """A lock whose approvals wheel hash is not the release run's cannot match
-    the baseline's fixed archive, even when its own hash is registered."""
-    _, (manifest, lock) = pairs
+    """A registered lock whose approvals wheel hash is not the release run's
+    fails the producer's closure before any download."""
+    (_, lock8), (manifest, lock) = pairs
     wheel = baseline.A10_ARCHIVES["files/dotmac_approvals-0.1.0a10-py3-none-any.whl"]
     bad = lock.decode().replace(wheel[0], "1" * 64).encode()
+    assert bad != lock
     monkeypatch.setattr(baseline, "A10_MANIFEST_SHA256", _sha(manifest))
+    monkeypatch.setattr(baseline, "A10_MANIFEST_SIZE", len(manifest))
     monkeypatch.setattr(baseline, "A10_LOCK_SHA256", _sha(bad))
-    _, locked = baseline.closed_plan(manifest, bad)
-    fixed = baseline.a10_baseline().archives()
-    assert (
-        locked["dotmac_approvals-0.1.0a10-py3-none-any.whl"]
-        != fixed["dotmac_approvals-0.1.0a10-py3-none-any.whl"]
+    monkeypatch.setattr(baseline, "A10_LOCK_SIZE", len(bad))
+
+    def no_download(*unused: Any, **unused_keywords: Any) -> None:
+        raise AssertionError("a download was attempted")
+
+    monkeypatch.setattr(baseline, "acquire", no_download)
+    monkeypatch.setattr(owner, "acquire", no_download)
+    snapshot, historical = tmp_path / "snapshot", tmp_path / "historical"
+    snapshot.mkdir()
+    historical.mkdir()
+    (snapshot / "pyproject.toml").write_bytes(manifest)
+    (snapshot / "poetry.lock").write_bytes(bad)
+    (historical / "pyproject.toml").write_bytes(b"synthetic historical manifest")
+    (historical / "poetry.lock").write_bytes(lock8)
+    monkeypatch.setattr(
+        producer, "HISTORICAL_MANIFEST", _sha(b"synthetic historical manifest")
     )
-    # The producer's closure (`locked | extra == all archives`) would refuse it.
-    locked_names = set(locked)
-    assert {name: fixed[name] for name in locked_names} != locked
+    assert _sha(lock8) == baseline.LOCK_SHA256
+    with pytest.raises(owner.Refusal, match="archive plan differs"):
+        producer.acquire(snapshot, historical, tmp_path / "out", "281", "c" * 40)
+    assert not (tmp_path / "out").exists()
 
 
 def test_the_bootstrap_path_refuses_the_a10_pair_and_names_no_other_baseline(
