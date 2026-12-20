@@ -212,6 +212,10 @@ def test_genesis_baseline_and_target_state_around_a_real_fenced_migration(
     # SCHEMA to `app_admin`; the DATABASE itself is still superuser-owned.
     with _connect(postgres_url, autocommit=True) as conn:
         conn.execute(text(f'ALTER DATABASE "{db}" OWNER TO app_admin'))
+        # Withdraw temporary-object privilege BEFORE the fence is taken: the
+        # fence records the privilege list and the restore accepts only that
+        # list, so the deploy must find it already withdrawn.
+        conn.execute(text(f'REVOKE TEMPORARY ON DATABASE "{db}" FROM PUBLIC'))
 
     admin_url = url_for(postgres_url, db, user="app_admin")
     app_user_url = url_for(postgres_url, db, user="app_user")

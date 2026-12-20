@@ -605,3 +605,15 @@ def test_the_census_owner_now_has_a_caller_outside_its_own_tests() -> None:
         and path.name != "table_inventory.py"
     )
     assert callers == ["src/vendor_cp/data_governance.py"]
+
+
+def test_the_deploy_path_also_enforces_the_temporary_privilege() -> None:
+    """Hardening test: the temporary-object enforcement is called from the same
+    deploy-only function, and the first-creation script states the same default."""
+    env = (ROOT / "alembic" / "env.py").read_text()
+    assert "from vendor_cp.temp_privilege import enforce_temp_privilege" in env
+    assert "enforce_temp_privilege(connection)" in env
+    body = env.split('if config.attributes.get("require_composed_heads"):', 1)[1]
+    assert "_enforce_data_governance(connection)" in body.split("\n\n", 1)[0]
+    init = (ROOT / "deploy" / "postgres" / "init-roles.sh").read_text()
+    assert 'REVOKE TEMPORARY ON DATABASE :"database_name" FROM PUBLIC;' in init

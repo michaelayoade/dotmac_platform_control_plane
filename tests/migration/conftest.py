@@ -90,7 +90,7 @@ def scratch_db(postgres_url: str) -> Iterator[str]:
     name = f"vcp_rehearsal_{uuid.uuid4().hex[:12]}"
     server = create_engine(postgres_url, isolation_level="AUTOCOMMIT")
     with server.connect() as conn:
-        conn.execute(text(f'CREATE DATABASE "{name}"'))
+        conn.execute(text(f'CREATE DATABASE "{name}" OWNER app_admin'))
     setup = create_engine(_url_for(postgres_url, name), isolation_level="AUTOCOMMIT")
     with setup.connect() as conn:
         conn.execute(text("ALTER SCHEMA public OWNER TO app_admin"))

@@ -53,6 +53,10 @@ ALTER ROLE platform_api PASSWORD :'platform_api_password';
 -- instead — see docs/operations/production-deployment.md.
 ALTER ROLE platform_outbox_dispatcher PASSWORD :'dispatcher_password';
 ALTER DATABASE :"database_name" OWNER TO app_admin;
+-- Temporary objects are withheld from everyone but the owner. This line covers
+-- a freshly created cluster; the deploy migration enforces and reads the same
+-- state back, so a database restored from older bytes is brought to it too.
+REVOKE TEMPORARY ON DATABASE :"database_name" FROM PUBLIC;
 ALTER SCHEMA public OWNER TO app_admin;
 
 -- The bootstrap password exists only long enough for the official image to
