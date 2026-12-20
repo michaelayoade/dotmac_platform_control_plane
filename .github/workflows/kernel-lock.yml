@@ -19,7 +19,7 @@
 #
 # Poetry can execute an sdist build backend during resolution when a candidate's
 # packaged metadata is insufficient (GHSA-73h3-mf4w-8647). While that ran in the
-# same job as `FORGEJO_READ_TOKEN`, the credential was in that code's reach: its
+# same job as `FORGEJO_BUNDLE_READ_TOKEN`, the credential was in that code's reach: its
 # environment, its `.netrc`, its process tree. No guard on the manifest closes
 # that, because the executing code is a PUBLISHED package's, not the manifest's.
 #
@@ -81,7 +81,7 @@
 # solver considers and discards without it reaching either lock.
 #
 # None of this weakens the split above, which still holds independently:
-# `secrets.FORGEJO_READ_TOKEN` is never referenced in the resolver job, no
+# `secrets.FORGEJO_BUNDLE_READ_TOKEN` is never referenced in the resolver job, no
 # `.netrc` is written there, and `POETRY_HTTP_BASIC_*` is asserted absent
 # before Poetry starts. The credential-encoding scans are likewise unchanged,
 # and remain defence in depth. They were never the defence.
@@ -94,7 +94,7 @@
 # The first version of this workflow checked out that ref alone and then ran
 # `uses: ./.github/actions/setup-poetry` — a local composite action loaded from
 # the checked-out tree. That is the ref's own code, executing in a job where
-# `FORGEJO_READ_TOKEN` is present, before anything has looked at it.
+# `FORGEJO_BUNDLE_READ_TOKEN` is present, before anything has looked at it.
 #
 # So: the workspace ROOT is `github.sha` — the commit that defines this file,
 # the code an operator approved by dispatching it — and every local action,
@@ -167,8 +167,22 @@ env:
 jobs:
   # ── THE ONLY JOB THAT HOLDS THE CREDENTIAL WHILE FETCHING ─────────────────
   acquire:
+    # Main's own workflow code only, behind the protected environment (required
+    # reviewer, main-only deployment branch policy). Nothing else in this
+    # repository can reach the environment secret: no pull request, no push, no
+    # schedule, no other branch.
+    if: github.ref == 'refs/heads/main'
+    environment: dependency-bundle
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
+      - name: Refuse any dispatch that is not main's own workflow
+        run: |
+          set -euo pipefail
+          test "${GITHUB_REF}" = "refs/heads/main"
+
       - name: Refuse anything but an exact commit
         env:
           REF: ${{ inputs.ref }}
@@ -316,7 +330,7 @@ jobs:
 
       - name: There is a credential to resolve with
         env:
-          FORGEJO_CREDENTIAL: ${{ secrets.FORGEJO_READ_TOKEN }}
+          FORGEJO_CREDENTIAL: ${{ secrets.FORGEJO_BUNDLE_READ_TOKEN }}
         run: |
           set -euo pipefail
           # Deliberately AFTER the manifest guard: no step holds the
@@ -327,16 +341,16 @@ jobs:
           # and the evidence scan — which has nothing to look for — would have
           # reported the evidence clean. Say it here instead.
           if [ -z "${FORGEJO_CREDENTIAL:-}" ]; then
-            echo "::error::FORGEJO_READ_TOKEN is unset or empty in this repository."
-            echo "::error::Its owner is OpenBao secret/dotmac/forgejo/read-token#value;"
-            echo "::error::this workflow consumes the projection, it does not fetch it."
+            echo "::error::FORGEJO_BUNDLE_READ_TOKEN is unset or empty in the"
+            echo "::error::dependency-bundle environment. This workflow consumes the"
+            echo "::error::environment secret; it does not fetch or create it."
             exit 1
           fi
           echo "the credential is present"
 
       - name: Download the closed bundle from the private index
         env:
-          TOKEN: ${{ secrets.FORGEJO_READ_TOKEN }}
+          TOKEN: ${{ secrets.FORGEJO_BUNDLE_READ_TOKEN }}
           KERNEL_VERSION: ${{ inputs.kernel_version }}
         run: |
           set -euo pipefail
@@ -361,7 +375,7 @@ jobs:
 
       - name: The bundle carries no credential out of this job
         env:
-          FORGEJO_CREDENTIAL: ${{ secrets.FORGEJO_READ_TOKEN }}
+          FORGEJO_CREDENTIAL: ${{ secrets.FORGEJO_BUNDLE_READ_TOKEN }}
         run: |
           set -euo pipefail
           # The bundle is package bytes and an index page this module wrote.
@@ -382,8 +396,12 @@ jobs:
 
   # ── THE RESOLVER. NO SECRET IS REFERENCED ANYWHERE IN THIS JOB ────────────
   resolve:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: acquire
+    permissions:
+      contents: read
     steps:
       - name: Check out the tooling from the commit that defines this workflow
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -637,7 +655,16 @@ jobs:
 
   # ── THE SCAN AND THE BINDING. NO POETRY, NO PACKAGE CODE ──────────────────
   attest:
+    # Main's own workflow code only, behind the protected environment (required
+    # reviewer, main-only deployment branch policy). Nothing else in this
+    # repository can reach the environment secret: no pull request, no push, no
+    # schedule, no other branch.
+    if: github.ref == 'refs/heads/main'
+    environment: dependency-bundle
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     needs: resolve
     steps:
       - name: Check out the tooling from the commit that defines this workflow
@@ -657,7 +684,7 @@ jobs:
 
       - name: Assemble the evidence — the manifest and the lock, bound together
         env:
-          FORGEJO_CREDENTIAL: ${{ secrets.FORGEJO_READ_TOKEN }}
+          FORGEJO_CREDENTIAL: ${{ secrets.FORGEJO_BUNDLE_READ_TOKEN }}
           REF: ${{ inputs.ref }}
           KERNEL_VERSION: ${{ inputs.kernel_version }}
           REPOSITORY: ${{ github.repository }}
@@ -713,8 +740,9 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: kernel-lock-${{ inputs.kernel_version }}
+          name: kernel-lock-${{ inputs.kernel_version }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: /tmp/evidence
+          retention-days: 14
           if-no-files-found: error
 
       - name: Say plainly that nothing was committed

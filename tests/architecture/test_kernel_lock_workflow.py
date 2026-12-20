@@ -1,6 +1,6 @@
 """The kernel-lock workflow's refusals, each planted against.
 
-`.github/workflows/kernel-lock.yml` holds `FORGEJO_READ_TOKEN` and resolves a
+`.github/workflows/kernel-lock.yml` holds `FORGEJO_BUNDLE_READ_TOKEN` and resolves a
 caller-supplied commit. Four defects were found in it before it had ever been
 dispatched, and three of them were invisible precisely because the checks lived
 inside `run:` blocks, where nothing can plant a defect against them:
@@ -1984,7 +1984,7 @@ def test_the_job_that_runs_poetry_references_no_secret() -> None:
     assert resolver == ["resolve"], resolver
     for step in jobs["resolve"]:
         assert "secrets." not in step, step
-    assert "FORGEJO_READ_TOKEN" not in "\n".join(jobs["resolve"])
+    assert "FORGEJO_BUNDLE_READ_TOKEN" not in "\n".join(jobs["resolve"])
 
 
 def test_the_resolver_job_asserts_its_own_emptiness_before_resolving() -> None:
@@ -2209,7 +2209,7 @@ def test_no_job_holds_the_credential_before_the_tree_is_judged() -> None:
     holders = {
         name
         for name, steps in jobs.items()
-        if any("secrets.FORGEJO_READ_TOKEN" in step for step in steps)
+        if any("secrets.FORGEJO_BUNDLE_READ_TOKEN" in step for step in steps)
     }
     assert holders, "no job holds the credential; this workflow cannot resolve"
     for name in holders:
@@ -2223,7 +2223,7 @@ def test_no_job_holds_the_credential_before_the_tree_is_judged() -> None:
             held = [
                 index
                 for index, step in enumerate(steps)
-                if "secrets.FORGEJO_READ_TOKEN" in step
+                if "secrets.FORGEJO_BUNDLE_READ_TOKEN" in step
             ]
             assert all(index > guard for index in held), (name, guard, held)
         else:
@@ -2310,14 +2310,13 @@ def test_the_credential_is_wired_the_way_the_precedent_wires_it() -> None:
 
     text = WORKFLOW.read_text()
     assert '"ci-reader"' in text
-    assert "secrets.FORGEJO_READ_TOKEN" in text
+    assert "secrets.FORGEJO_BUNDLE_READ_TOKEN" in text
     assert "POETRY_HTTP_BASIC_FORGEJO_USERNAME:" not in text
     assert "POETRY_HTTP_BASIC_FORGEJO_PASSWORD:" not in text
-    # No run-time secret fetch. OpenBao owns the projection and its rotation;
-    # this workflow consumes the repository secret it is projected into.
+    # No run-time secret fetch: this workflow consumes the environment secret
+    # that already exists, and creates nothing.
     assert "bao read" not in text
     assert "vault read" not in text
-    assert "secret/dotmac/forgejo/read-token" in text
 
 
 def test_the_workflow_never_commits_or_opens_a_pull_request() -> None:
@@ -2492,7 +2491,7 @@ def test_the_declared_inputs_are_judged_before_the_credential() -> None:
 
     text = WORKFLOW.read_text(encoding="utf-8")
     judged = text.index("kernel_lock.py delta")
-    credential = text.index("FORGEJO_READ_TOKEN }}")
+    credential = text.index("FORGEJO_BUNDLE_READ_TOKEN }}")
     assert judged < credential, (judged, credential)
 
 
@@ -3754,3 +3753,120 @@ def test_a_clean_transfer_still_returns_its_digest(
     assert digest == hashlib.sha256(b"payload").hexdigest()
     assert target.read_bytes() == b"payload"
     assert [c.name for c in (tmp_path / "dest").iterdir()] == ["artifact.whl"]
+
+
+# ── the credential sits behind the protected environment ────────────────────
+
+PROTECTED_ENVIRONMENT = "dependency-bundle"
+ENVIRONMENT_SECRET = "FORGEJO_BUNDLE_READ_TOKEN"
+
+
+def _job_header(job: str) -> str:
+    """The job's own keys: everything between its header and `steps:`."""
+
+    lines = WORKFLOW.read_text().splitlines()
+    start = lines.index(f"  {job}:")
+    end = lines.index("    steps:", start)
+    return "\n".join(
+        line for line in lines[start:end] if not line.strip().startswith("#")
+    )
+
+
+def _secret_references(text: str) -> set[str]:
+    return set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text))
+
+
+def test_every_secret_reference_is_the_one_environment_secret() -> None:
+    """No repository-wide secret, no second credential, no `github.token`
+    hand-off: the only secret the workflow names is the environment's own."""
+
+    text = "\n".join(_commands(step) for step in _steps())
+    assert _secret_references(text) == {ENVIRONMENT_SECRET}, _secret_references(text)
+    assert "secrets.GITHUB_TOKEN" not in text and "github.token" not in text
+    assert "secrets: inherit" not in text
+    assert "${{ secrets }}" not in text and "toJSON(secrets)" not in text
+
+
+def test_each_job_that_holds_the_secret_is_behind_the_protected_environment() -> None:
+    for name, steps in _jobs().items():
+        holds = any(ENVIRONMENT_SECRET in step for step in steps)
+        header = _job_header(name)
+        if holds:
+            assert f"environment: {PROTECTED_ENVIRONMENT}" in header, name
+        else:
+            # The resolver is outside the environment on purpose: a job in it
+            # would be a job that can be handed the secret.
+            assert "environment:" not in header, name
+    assert "environment:" not in "\n".join(_commands(s) for s in _jobs()["resolve"])
+
+
+def test_every_job_is_main_only_and_has_least_permissions() -> None:
+    for name in _jobs():
+        header = _job_header(name)
+        assert "if: github.ref == 'refs/heads/main'" in header, name
+        assert "permissions:\n      contents: read" in header, name
+        for write in ("write", "id-token", "pull-requests", "actions: "):
+            assert write not in header, (name, write)
+    # And the first step of the first job refuses a non-main ref outright.
+    first = _jobs()["acquire"][0]
+    assert 'test "${GITHUB_REF}" = "refs/heads/main"' in first
+
+
+def test_only_manual_dispatch_can_start_the_workflow() -> None:
+    text = WORKFLOW.read_text()
+    on_block = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    triggers = re.findall(r"^  ([a-z_]+):", on_block, re.MULTILINE)
+    assert triggers == ["workflow_dispatch"], triggers
+    for forbidden in (
+        "pull_request",
+        "pull_request_target",
+        "workflow_run",
+        "schedule",
+    ):
+        assert forbidden not in on_block, forbidden
+
+
+def test_the_secret_is_only_in_step_env_never_job_or_workflow_env() -> None:
+    text = WORKFLOW.read_text()
+    top = text.split("\njobs:", 1)[0]
+    assert "secrets." not in "\n".join(
+        line for line in top.splitlines() if not line.strip().startswith("#")
+    )
+    for name in _jobs():
+        assert "secrets." not in _job_header(name), name
+    holders = 0
+    for name, steps in _jobs().items():
+        for step in steps:
+            if "secrets." not in _commands(step):
+                continue
+            holders += 1
+            assert "uses:" not in _commands(step), f"{name}: an action holds it"
+            assert "\n        env:\n" in step, step
+    assert holders >= 3, holders
+
+
+def test_the_workflow_resolves_the_approvals_and_kernel_pair_it_is_needed_for() -> None:
+    """The pair is expressible with the existing reviewed inputs: the kernel
+    pin is the manifest's own, and approvals is in the closed allowlist."""
+
+    assert "dotmac-approvals" in kernel_lock.DECLARABLE_DEPENDENCIES
+    delta = parse_dependency_delta("dotmac-approvals", "0.1.0a8", "0.1.0a10")
+    assert delta is not None and delta.after == "0.1.0a10"
+    manifest = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    pinned = manifest["tool"]["poetry"]["dependencies"]
+    assert pinned["dotmac-kernel"]["version"] == "0.1.0a100"
+    assert pinned["dotmac-approvals"]["version"] == "0.1.0a8"
+    # No new input was needed.
+    text = WORKFLOW.read_text()
+    assert text.count("\n      dependency:\n") == 1
+
+
+def test_the_output_is_an_artifact_with_digests_and_not_a_push() -> None:
+    text = WORKFLOW.read_text()
+    assert "kernel-lock-${{ inputs.kernel_version }}-${{ github.run_id }}" in text
+    assert (
+        "sha256sums"
+        in "\n".join(
+            (ROOT / "scripts" / "kernel_lock.py").read_text().splitlines()
+        ).lower()
+    )
