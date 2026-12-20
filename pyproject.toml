@@ -123,6 +123,15 @@ dotmac-entitlement-allocation = { version = "0.1.0a6", source = "forgejo" }
 # `9e2d69f4913474d9504cfaeca81a9105919b8555`, release run 36235355877, wheel
 # `f37f02ac…8f01d7`, recorded by Starter #758 (`d26324f4`), resolved by
 # protected `kernel-lock.yml` run 36239987393.
+#
+# a10 (a9 adds exports only, no migration) adds `ap_0004_definer_pg_temp`,
+# which pins the search path of the platform withdrawal function to
+# `pg_catalog, pg_temp` and refuses to run against unexpected functions or
+# owners in `mod_approvals`. Kernel floor unchanged at `>=0.1.0a100`. Oracles:
+# tag `dotmac-approvals-v0.1.0a10`, wheel sha256
+# `43f5c2f55e35ed78f88af34583b9d6246e6a4273c1c1c0787eb035b63a26f835`. The
+# version below is moved by the protected `kernel-lock.yml` dispatch, which
+# edits only the version string and resolves the lock against the index.
 dotmac-approvals = { version = "0.1.0a8", source = "forgejo" }
 # The platform-only owner of deployment identity, desired state, immutable
 # plans, rollouts and authenticated observations (ADR-0011). Atomic: it declares
