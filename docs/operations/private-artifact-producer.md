@@ -16,7 +16,9 @@ credential delivery. A workflow guard is defence in depth: a branch supplies its
 own dispatch workflow bytes, so source checks alone cannot protect a token.
 No repository/organization token fallback is allowed. The dedicated account is
 `cp-bundle-reader`; a bounded prior read/revoke proof exists, but it grants no
-standing-token or new dispatch authority.
+standing-token or new dispatch authority. The manual `kernel-lock.yml`
+dispatch is the only other workflow that uses this environment secret, under
+the same main-only branch rule and reviewer gate.
 
 Trusted CP main imports the Workspace binder at immutable revision
 `baa69b8291d77897553694c359bd8bb9906915ea` after checking its exact source hash.
